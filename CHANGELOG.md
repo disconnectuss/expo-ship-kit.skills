@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-15
 
 - New skill `expo-deep-links`: iOS Universal Links and Android App Links. `check-links.mjs` checks
   the app config, fetches each domain's apple-app-site-association / assetlinks.json (no redirects,
