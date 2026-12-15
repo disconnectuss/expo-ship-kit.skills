@@ -5,9 +5,10 @@
 1. Cite the official source in the PR (Apple App Review Guidelines / Upcoming Requirements, Google
    Play Console Help, docs.expo.dev, the EAS CLI changelog).
 2. Change the reference text and any script constant that encodes the rule.
-3. Bump `metadata.rules-checked-on` in **every** `SKILL.md` and `RULES_CHECKED_ON` in
-   `skills/app-store-review-guard/scripts/preflight.mjs`. The tests require them to match and to
-   be less than 120 days old, and CI runs weekly, so a stale kit turns red on its own.
+3. Bump `metadata.rules-checked-on` in the `SKILL.md` of each skill you re-checked (and
+   `RULES_CHECKED_ON` in `skills/app-store-review-guard/scripts/preflight.mjs` together with that
+   skill). The tests require every date to be less than 120 days old, and CI runs weekly, so a
+   stale skill turns red on its own.
 4. Add a line to `CHANGELOG.md`.
 
 ## Changing a script

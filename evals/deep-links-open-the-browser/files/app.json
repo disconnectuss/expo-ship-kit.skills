@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "Shop",
+    "slug": "shop",
+    "version": "1.4.0",
+    "scheme": "shop",
+    "ios": {
+      "bundleIdentifier": "com.example.shop",
+      "associatedDomains": ["applinks:https://shop.example.com"]
+    },
+    "android": {
+      "package": "com.example.shop",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "data": [{ "scheme": "https", "host": "shop.example.com", "pathPrefix": "/p" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    }
+  }
+}

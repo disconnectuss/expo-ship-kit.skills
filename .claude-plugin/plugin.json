@@ -1,10 +1,10 @@
 {
   "name": "expo-ship-kit",
   "version": "0.1.5",
-  "description": "Ship Expo / React Native apps without surprises: release preflight, EAS Build & Submit, OTA updates, and App Store / Google Play review checks.",
+  "description": "Ship Expo / React Native apps without surprises: release preflight, EAS Build & Submit, OTA updates, deep links, and App Store / Google Play review checks.",
   "author": { "name": "Fatma Aktas", "url": "https://fatmaaktas.dev/" },
   "homepage": "https://github.com/disconnectuss/expo-ship-kit.skills",
   "repository": "https://github.com/disconnectuss/expo-ship-kit.skills",
   "license": "MIT",
-  "keywords": ["expo", "react-native", "eas", "eas-build", "eas-submit", "eas-update", "app-store", "google-play", "release"]
+  "keywords": ["expo", "react-native", "eas", "eas-build", "eas-submit", "eas-update", "app-store", "google-play", "release", "deep-links", "universal-links", "app-links"]
 }

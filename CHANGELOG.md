@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New skill `expo-deep-links`: iOS Universal Links and Android App Links. `check-links.mjs` checks
+  the app config, fetches each domain's apple-app-site-association / assetlinks.json (no redirects,
+  content type, size, Team ID + bundle ID, package, Play app signing fingerprint) and Apple's CDN
+  copy, or validates local files before deploying. Rules checked on 2026-12-15.
+- Each skill now carries its own `rules-checked-on` date; the test requires every date to be under
+  120 days old instead of all dates being equal.
+
 ## 0.1.5 — 2026-11-23
 
 Every Expo / EAS reference re-checked against docs.expo.dev and the eas-cli changelog on 2026-11-23.

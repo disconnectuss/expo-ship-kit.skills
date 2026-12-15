@@ -15,6 +15,7 @@ const SCRIPTS = {
   easConfig: "skills/eas-build-submit/scripts/check-eas-config.mjs",
   buildLog: "skills/eas-build-submit/scripts/diagnose-build-log.mjs",
   otaOrBuild: "skills/expo-ota-updates/scripts/ota-or-build.mjs",
+  deepLinks: "skills/expo-deep-links/scripts/check-links.mjs",
 };
 const FIXTURES = {
   risky: "evals/audit-flags-risky-expo-project/files",
@@ -213,16 +214,18 @@ test("review guard: privacy manifest warnings only when aggregation is off", () 
   assert.match(audit({ ...off, ios: { bundleIdentifier: "t.t", privacyManifests: { NSPrivacyAccessedAPITypes: [] } } }), /Missing API categories/);
 });
 
-test("rules-checked-on dates agree and are recent", () => {
-  const skillDates = fs.readdirSync(path.join(repoRoot, "skills")).map((skill) => {
+test("rules-checked-on dates are recent, and the review guard script matches its skill", () => {
+  const skillDates = Object.fromEntries(fs.readdirSync(path.join(repoRoot, "skills")).map((skill) => {
     const md = fs.readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8");
-    return md.match(/rules-checked-on: "(\d{4}-\d{2}-\d{2})"/)?.[1];
-  });
+    return [skill, md.match(/rules-checked-on: "(\d{4}-\d{2}-\d{2})"/)?.[1]];
+  }));
   const scriptDate = fs.readFileSync(path.join(repoRoot, SCRIPTS.reviewGuard), "utf8").match(/RULES_CHECKED_ON = "([\d-]+)"/)[1];
-  assert.deepEqual(new Set([...skillDates, scriptDate]), new Set([scriptDate]), "bump every rules-checked-on date together");
+  assert.equal(skillDates["app-store-review-guard"], scriptDate, "bump RULES_CHECKED_ON in preflight.mjs with its SKILL.md");
   const MAX_RULE_AGE_DAYS = 120; // store rules change several times a year
-  const ageDays = (Date.now() - Date.parse(scriptDate)) / 86_400_000;
-  assert.ok(ageDays <= MAX_RULE_AGE_DAYS, `Rules were last checked ${Math.floor(ageDays)} days ago: re-verify them against the official sources and bump the dates.`);
+  for (const [skill, date] of Object.entries(skillDates)) {
+    const ageDays = (Date.now() - Date.parse(date)) / 86_400_000;
+    assert.ok(ageDays <= MAX_RULE_AGE_DAYS, `${skill}: rules were last checked ${Math.floor(ageDays)} days ago (or no date): re-verify them against the official sources and bump the date.`);
+  }
 });
 
 test("ota-or-build: icon change in a monorepo app needs a build", () => {
@@ -239,4 +242,49 @@ test("ota-or-build: icon change in a monorepo app needs a build", () => {
   const { status, json } = run("otaOrBuild", ["--json", "--project", app], { cwd: repo });
   assert.equal(status, 1);
   assert.match(json.native.join(), /Native asset changed: assets\/icon\.png/);
+});
+
+test("deep links: correct config and files pass", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expo-ship-kit-"));
+  const fingerprint = Array(32).fill("AB").join(":");
+  fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify({ expo: {
+    name: "t", scheme: "t",
+    ios: { bundleIdentifier: "com.t.app", associatedDomains: ["applinks:t.example"] },
+    android: { package: "com.t.app", intentFilters: [{ action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: "t.example" }], category: ["BROWSABLE", "DEFAULT"] }] },
+  } }));
+  fs.writeFileSync(path.join(dir, "eas.json"), JSON.stringify({ submit: { production: { ios: { appleTeamId: "ABCDE12345" } } } }));
+  fs.writeFileSync(path.join(dir, "aasa"), JSON.stringify({ applinks: { details: [{ appIDs: ["ABCDE12345.com.t.app"], components: [{ "/": "/*" }] }] } }));
+  fs.writeFileSync(path.join(dir, "assetlinks.json"), JSON.stringify([{ relation: ["delegate_permission/common.handle_all_urls"],
+    target: { namespace: "android_app", package_name: "com.t.app", sha256_cert_fingerprints: [fingerprint] } }]));
+  const { status, json } = run("deepLinks", ["--json", "--offline", "--aasa", "aasa", "--assetlinks", "assetlinks.json", "--sha256", fingerprint], { cwd: dir });
+  assert.equal(status, 0, messagesOf(json, "error"));
+  assert.equal(json.counts.warning, 0, messagesOf(json, "warning"));
+  assert.equal(json.teamId, "ABCDE12345", "team ID comes from eas.json");
+});
+
+test("deep links: config and file mistakes", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expo-ship-kit-"));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ dependencies: { "@react-native-firebase/dynamic-links": "^21.0.0" } }));
+  fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify({ expo: {
+    name: "t",
+    ios: { bundleIdentifier: "com.t.app", associatedDomains: ["applinks:https://t.example", "applinks:t.example"] },
+    android: { package: "com.t.app", intentFilters: [
+      { action: "VIEW", data: [{ scheme: "https", host: "promo.example" }], category: ["BROWSABLE", "DEFAULT"] },
+      { action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: "t.example" }], category: ["BROWSABLE"] },
+    ] },
+  } }));
+  fs.writeFileSync(path.join(dir, "aasa"), JSON.stringify({ applinks: { details: [{ appIDs: ["ZZZZZ99999.com.t.app"], components: [] }] } }));
+  fs.writeFileSync(path.join(dir, "assetlinks.json"), JSON.stringify([{ relation: ["delegate_permission/common.handle_all_urls"],
+    target: { namespace: "android_app", package_name: "com.t.app", sha256_cert_fingerprints: ["upload-key"] } }]));
+  const { status, json } = run("deepLinks", ["--json", "--offline", "--team-id", "ABCDE12345", "--aasa", "aasa", "--assetlinks", "assetlinks.json", "--sha256", Array(32).fill("CD").join(":")], { cwd: dir });
+  assert.equal(status, 1);
+  const errors = messagesOf(json, "error");
+  assert.match(errors, /"applinks:https:\/\/t\.example" has a protocol/);
+  assert.match(errors, /missing category DEFAULT/);
+  assert.match(errors, /Firebase Dynamic Links shut down/);
+  assert.match(errors, /No entry for ABCDE12345\.com\.t\.app \(file lists: ZZZZZ99999\.com\.t\.app\)/);
+  assert.match(errors, /Malformed SHA-256/);
+  assert.match(errors, /Missing signing key fingerprint/);
+  assert.match(messagesOf(json, "warning"), /promo\.example aren't verified/);
+  assert.deepEqual(json.iosHosts, ["t.example"]);
 });

@@ -1,0 +1,11 @@
+{
+  "name": "shop",
+  "version": "1.4.0",
+  "main": "expo-router/entry",
+  "dependencies": {
+    "expo": "~58.0.0",
+    "expo-router": "~58.0.0",
+    "react": "19.2.0",
+    "react-native": "0.88.1"
+  }
+}

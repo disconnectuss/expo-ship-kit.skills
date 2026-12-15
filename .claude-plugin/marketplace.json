@@ -6,7 +6,7 @@
     {
       "name": "expo-ship-kit",
       "source": "./",
-      "description": "Release preflight, EAS Build & Submit, OTA updates and store-review checks for Expo apps."
+      "description": "Release preflight, EAS Build & Submit, OTA updates, deep links and store-review checks for Expo apps."
     }
   ]
 }

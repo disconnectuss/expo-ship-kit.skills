@@ -1,6 +1,6 @@
 # expo-ship-kit
 
-Four [Agent Skills](https://agentskills.io) that take an Expo / React Native app from "it works on my
+Five [Agent Skills](https://agentskills.io) that take an Expo / React Native app from "it works on my
 phone" to "it's live in both stores" — and keep it there.
 
 ![release-check.mjs flagging a dev-client production profile, a localhost URL and a secret in an EXPO_PUBLIC_ variable](docs/release-preflight.png)
@@ -10,6 +10,7 @@ phone" to "it's live in both stores" — and keep it there.
 | **expo-release-preflight** | "Cutting the production build tonight — anything that'll bite me?" | `release-check.mjs`: gitignored assets that won't upload, committed `ios/`/`android/` that silently ignore app.json, localhost URLs and leaked keys, EAS environment vs `EXPO_PUBLIC_` usage, versions, channels, runtimeVersion, optional expo-doctor. Release smoke-test checklist. |
 | **eas-build-submit** | "My EAS build failed in Run fastlane" · "Set up CI for this app" | `diagnose-build-log.mjs`: matches ~30 known build/submit failures (pods, signing, Gradle, JS bundling, OOM, ITMS errors, Play draft app, versionCode reuse…) earliest-first. `check-eas-config.mjs`: validates eas.json, submit profiles, committed credentials, rollouts, workflows. Annotated eas.json, submit guides, EAS Workflows examples. |
 | **expo-ota-updates** | "Can I ship this fix as an update tonight?" | `ota-or-build.mjs`: diffs two git refs and says OTA / needs a build / verify, with reasons (native deps checked in node_modules, native app.json keys, plugins, patches, icons). Runtime version policies, channels, `--environment`, rollouts and rollbacks. |
+| **expo-deep-links** | "My universal link opens Safari, not the app" · "Android shows an open-with chooser" | `check-links.mjs`: checks `associatedDomains` / `intentFilters`, then fetches each domain's apple-app-site-association and assetlinks.json without redirects (status, content type, 128 KB limit, Team ID + bundle ID, package, Play app signing fingerprint) and Apple's CDN copy. Validates local files before deploy. Setup templates, Expo Router routing, Firebase Dynamic Links migration. |
 | **app-store-review-guard** | "Will Apple reject this?" · "Rejected under 4.8, what now?" · "Write my review notes" | `preflight.mjs`: permission strings, privacy manifest, ATT, account deletion, Sign in with Apple, IAP vs Stripe, third-party AI consent, hidden features (2.5.19), target API 36, sensitive Android permissions, icon alpha. Rejection playbook and review-notes template. |
 
 Every script is zero-dependency Node (18+), prints a human report or `--json`, and exits non-zero on
@@ -51,6 +52,7 @@ node skills/eas-build-submit/scripts/check-eas-config.mjs
 node skills/eas-build-submit/scripts/diagnose-build-log.mjs build.log
 node skills/expo-ota-updates/scripts/ota-or-build.mjs --base v1.4.0
 node skills/app-store-review-guard/scripts/preflight.mjs
+node skills/expo-deep-links/scripts/check-links.mjs --team-id ABCDE12345 --sha256 <play-app-signing-sha256>
 ```
 
 Run them from your Expo project root (or pass `--project <dir>`).
