@@ -42,7 +42,8 @@ and upload it as a custom skill, or zip a folder from `skills/` yourself.
 **Agensi (via MCP, free):** [expo-release-preflight](https://www.agensi.io/skills/expo-release-preflight) ·
 [eas-build-submit](https://www.agensi.io/skills/eas-build-submit-doctor-for-expo) ·
 [expo-ota-updates](https://www.agensi.io/skills/expo-ota-updates-ship-or-build) ·
-[app-store-review-guard](https://www.agensi.io/skills/app-store-rejection-guard-for-expo)
+[app-store-review-guard](https://www.agensi.io/skills/app-store-rejection-guard-for-expo) ·
+[expo-deep-links](https://www.agensi.io/skills/expo-deep-link-doctor-universal-links-app-links)
 
 ## Run the scripts directly
 
