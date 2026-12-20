@@ -99,9 +99,11 @@ pasted log or a question, so no script applied. The workflow fails if the agent'
 | build-submit-diagnoses-play-draft | 1.00 | 1.00 |
 | review-notes-ev-charging-app | 1.00 | 1.00 |
 | triage-login-services-rejection | 1.00 | 1.00 |
+| deep-links-open-the-browser (20 Dec 2026, kit 0.1.6) | 1.00 | 1.00 |
 
 Single runs vary (a local run with Opus 5.5 the same day scored release-preflight 0.75 without the kit
-and triage 0.67 on both arms), so read the numbers as a direction, not a benchmark.
+and triage 0.67 on both arms), so read the numbers as a direction, not a benchmark. The deep-links case
+scores the same on both arms: its two config mistakes are visible in app.json without the skill.
 
 ## License
 
