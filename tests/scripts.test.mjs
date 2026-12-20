@@ -288,3 +288,39 @@ test("deep links: config and file mistakes", () => {
   assert.match(messagesOf(json, "warning"), /promo\.example aren't verified/);
   assert.deepEqual(json.iosHosts, ["t.example"]);
 });
+
+test("deep links: deployed file names, AASA paths and host redirects", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expo-ship-kit-"));
+  const wellKnown = path.join(dir, "public", ".well-known");
+  fs.mkdirSync(wellKnown, { recursive: true });
+  const appJson = (aasaComponents) => {
+    fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify({ expo: {
+      name: "t", scheme: "t",
+      ios: { bundleIdentifier: "com.t.app", associatedDomains: ["applinks:t.example"] },
+      android: { package: "com.t.app", intentFilters: [{ action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: "t.example", pathPrefix: "/p" }], category: ["BROWSABLE", "DEFAULT"] }] },
+    } }));
+    fs.writeFileSync(path.join(wellKnown, "apple-app-site-association.json"), JSON.stringify({ applinks: { details: [{ appIDs: ["ZZZZZ99999.com.t.app"], components: aasaComponents }] } }));
+  };
+  fs.writeFileSync(path.join(dir, "vercel.json"), JSON.stringify({ redirects: [
+    { source: "/(.*)", has: [{ type: "host", value: "t.example" }], destination: "https://www.t.example/$1", permanent: true },
+    { source: "/old", destination: "/new" },
+  ] }));
+  const args = ["--json", "--offline", "--team-id", "ABCDE12345", "--aasa", "public/.well-known/apple-app-site-association.json"];
+
+  appJson([{ "/": "/products/*" }]);
+  let { json } = run("deepLinks", args, { cwd: dir });
+  const errors = messagesOf(json, "error");
+  assert.match(errors, /only fetch \/\.well-known\/apple-app-site-association\b/);
+  assert.match(errors, /Redirects t\.example to https:\/\/www\.t\.example/);
+  assert.equal((errors.match(/Redirects t\.example/g) ?? []).length, 1, "only the host catch-all redirect is flagged");
+  assert.match(errors, /No entry for ABCDE12345\.com\.t\.app/);
+  assert.match(messagesOf(json, "warning"), /No component matches \/p\/1 \(pathPrefix "\/p"/, "paths are still checked when only the Team ID is wrong");
+
+  appJson([{ "/": "/p/admin/*", exclude: true }, { "/": "/p/*" }]);
+  ({ json } = run("deepLinks", args, { cwd: dir }));
+  assert.doesNotMatch(messagesOf(json, "warning"), /No component matches/);
+
+  appJson([{ "/": "/p/*", exclude: true }, { "/": "/*" }]);
+  ({ json } = run("deepLinks", args, { cwd: dir }));
+  assert.match(messagesOf(json, "warning"), /No component matches \/p\/1/, "an earlier exclude wins");
+});

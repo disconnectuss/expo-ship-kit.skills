@@ -103,11 +103,20 @@ if (iosHosts.length && !ios.bundleIdentifier)
 
 // ---------- app config: Android ----------
 const androidHosts = [];
+const linkPaths = []; // { host, sample, label }: paths the app claims, checked against the AASA
 for (const [i, filter] of (android.intentFilters ?? []).entries()) {
   const where = `android.intentFilters[${i}]`;
   const data = [filter.data ?? []].flat();
   const webHosts = data.filter((d) => /^https?$/.test(d.scheme ?? "") && d.host).map((d) => d.host);
   if (!webHosts.length) continue;
+  for (const d of data) {
+    const hosts = d.host ? [d.host] : webHosts;
+    if (d.path) hosts.forEach((host) => linkPaths.push({ host, sample: d.path, label: `path "${d.path}"` }));
+    if (d.pathPrefix) {
+      const sample = d.pathPrefix.endsWith("/") ? `${d.pathPrefix}1` : `${d.pathPrefix}/1`;
+      hosts.forEach((host) => linkPaths.push({ host, sample, label: `pathPrefix "${d.pathPrefix}"` }));
+    }
+  }
   if (filter.autoVerify !== true) {
     warn("android", where, `Links to ${webHosts.join(", ")} aren't verified, so Android opens a chooser or the browser instead of the app.`, 'Add "autoVerify": true and host assetlinks.json on each domain.');
     continue;
@@ -141,6 +150,16 @@ if (dynamicLinks.length || pageLinkHosts.length)
   err("both", "Firebase Dynamic Links", `Uses ${[...dynamicLinks, ...pageLinkHosts].join(", ")}. Firebase Dynamic Links shut down on 2025-08-25; these links no longer resolve.`,
     "Move to universal links / App Links on your own domain, and remove the dependency.");
 
+// shortcut: only vercel.json host redirects whose source is a catch-all or /.well-known; add netlify/_redirects if users ask.
+const vercel = readJson(path.join(projectDir, "vercel.json")) ?? {};
+for (const [i, r] of (vercel.redirects ?? []).entries()) {
+  const host = (r.has ?? []).find((h) => h.type === "host")?.value;
+  const catchAll = /^\/(\(\.\*\)|:\w+\*|\.well-known)/.test(r.source ?? "");
+  if (host && catchAll && [...iosHosts, ...androidHosts].includes(host))
+    err("both", `vercel.json redirects[${i}]`, `Redirects ${host} to ${r.destination}, including /.well-known/. Neither Apple nor Android follows redirects for the association files.`,
+      `Exclude /.well-known/ from the redirect (e.g. "source": "/((?!\\\\.well-known).*)"), or declare the host the redirect lands on in the app.`);
+}
+
 // ---------- hosted files ----------
 async function load(url, file) {
   if (file) {
@@ -172,6 +191,22 @@ function checkResponse(r, platform, where, { contentTypeSeverity }) {
   }
 }
 
+// A local file inside .well-known/ is deployed under its own name, so the name must be exact.
+function checkDeployedName(file, expected, platform) {
+  if (!file || path.basename(path.dirname(path.resolve(file))) !== ".well-known") return;
+  if (path.basename(file) !== expected)
+    err(platform, file, `Deployed as /.well-known/${path.basename(file)}, but devices only fetch /.well-known/${expected}.`, `Rename it to ${expected}${expected.includes(".") ? "" : " (no extension), and serve it as application/json"}.`);
+}
+
+// AASA components match in order and the first match wins; "*" and "?" are wildcards.
+function aasaCovers(entry, urlPath) {
+  const rules = entry.components ??
+    (entry.paths ?? []).map((p) => (p.startsWith("NOT ") ? { "/": p.slice(4), exclude: true } : { "/": p }));
+  const toRegex = (pattern) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+  const rule = rules.find((c) => c["/"] === undefined || toRegex(c["/"]).test(urlPath));
+  return Boolean(rule) && !rule.exclude;
+}
+
 async function checkAasa(host) {
   const where = aasaFile ?? `https://${host}/.well-known/apple-app-site-association`;
   const r = await load(`https://${host}/.well-known/apple-app-site-association`, aasaFile);
@@ -183,12 +218,18 @@ async function checkAasa(host) {
   const bundle = ios.bundleIdentifier;
   const want = teamId && bundle ? `${teamId}.${bundle}` : undefined;
   const ids = details.flatMap((d) => d.appIDs ?? (d.appID ? [d.appID] : []));
-  const match = details.find((d) => (d.appIDs ?? [d.appID]).some((id) => (want ? id === want : id?.endsWith(`.${bundle}`))));
-  if (!match) return void err("ios", where, `No entry for ${want ?? `<TeamID>.${bundle}`} (file lists: ${ids.join(", ") || "none"}).`, "Add it to appIDs; the Team ID is in the Apple Developer account → Membership details.");
+  const listsApp = (id) => (want ? id === want : id?.endsWith(`.${bundle}`));
+  const exact = details.find((d) => (d.appIDs ?? [d.appID]).some(listsApp));
+  // With only the Team ID wrong, keep checking the bundle's entry so its other problems show up too.
+  const match = exact ?? details.find((d) => (d.appIDs ?? [d.appID]).some((id) => id?.endsWith(`.${bundle}`)));
+  if (!exact) err("ios", where, `No entry for ${want ?? `<TeamID>.${bundle}`} (file lists: ${ids.join(", ") || "none"}).`, "Add it to appIDs; the Team ID is in the Apple Developer account → Membership details.");
+  if (!match) return;
   if (!want) info("ios", where, `Found ${(match.appIDs ?? [match.appID]).find((id) => id.endsWith(`.${bundle}`))}; pass --team-id to confirm the Team ID prefix.`);
   if (!(match.components?.length || match.paths?.length)) err("ios", where, "The app's entry has no components (or paths), so no URL opens the app.", 'Add e.g. "components": [{ "/": "/*" }].');
+  else for (const { sample, label } of linkPaths.filter((p) => p.host === host && !aasaCovers(match, p.sample)))
+    warn("ios", where, `No component matches ${sample} (${label} in android.intentFilters), so those links open the app on Android but Safari on iOS.`, `Add a component like { "/": "${sample.replace(/[^/]*$/, "*")}" }.`);
 
-  if (r.fromFile || offline) return;
+  if (r.fromFile || offline || !exact) return;
   // Since iOS 14 devices fetch the file from Apple's CDN, not from your server.
   const cdn = await load(`https://app-site-association.cdn-apple.com/a/v1/${host}`);
   const appId = (match.appIDs ?? [match.appID]).find((id) => id.endsWith(`.${bundle}`));
@@ -222,6 +263,8 @@ const hostsOf = (list) => [...new Set(list)].filter((h) => {
   info("both", h, "Wildcard host: the file can't be fetched for it.", `Check each real subdomain's file, e.g. https://www.${h.slice(2)}/.well-known/.`);
   return false;
 });
+checkDeployedName(aasaFile, "apple-app-site-association", "ios");
+checkDeployedName(assetlinksFile, "assetlinks.json", "android");
 if (!offline || aasaFile) for (const host of hostsOf(iosHosts)) await checkAasa(host);
 if (!offline || assetlinksFile) for (const host of hostsOf(androidHosts)) await checkAssetlinks(host);
 

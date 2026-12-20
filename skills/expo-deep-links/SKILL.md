@@ -4,7 +4,7 @@ description: Set up and debug deep links in Expo / React Native apps — iOS Uni
 license: MIT
 compatibility: Node.js 18+ for scripts/check-links.mjs (network access to fetch the hosted files). adb / a device for the test commands.
 metadata:
-  version: "0.1.7"
+  version: "0.1.8"
   rules-checked-on: "2026-12-15"
   part-of: expo-ship-kit
 ---
@@ -30,9 +30,11 @@ node <skill-dir>/scripts/check-links.mjs --offline     # app config only, no net
 
 It reads the resolved app config, then for each linked host fetches both files without following
 redirects (neither platform does), checks status, content type, JSON shape, the 128 KB AASA limit,
-that the file names this app (`<TeamID>.<bundleIdentifier>`, `android.package`), the signing
-fingerprints, and the copy Apple's CDN actually hands to devices. `--team-id` falls back to
-`appleTeamId` in an eas.json submit profile. Exit codes: 0 ok, 1 errors, 2 could not run.
+that the file names this app (`<TeamID>.<bundleIdentifier>`, `android.package`), that the AASA
+components cover the paths the Android intent filters claim, the signing fingerprints, and the copy
+Apple's CDN actually hands to devices. Local files inside a `.well-known/` folder must carry the exact
+deployed name (no `.json` on the AASA), and a `vercel.json` host redirect over `/.well-known/` is
+flagged. `--team-id` falls back to `appleTeamId` in an eas.json submit profile. Exit codes: 0 ok, 1 errors, 2 could not run.
 
 Ask for the **Play app signing** SHA-256 (Play Console → the app's Play app signing page → App
 signing key certificate) and pass it as `--sha256`. It's the most common Android

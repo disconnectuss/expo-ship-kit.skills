@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.8 — 2026-12-20
+
+- `check-links.mjs`: warns when the AASA components don't cover a path an Android intent filter
+  claims (`path` / `pathPrefix`; first match wins, `exclude` respected), flags a local file inside
+  `.well-known/` whose name isn't the deployed one (e.g. `apple-app-site-association.json`), and flags
+  a `vercel.json` host redirect over `/.well-known/`. A wrong Team ID no longer hides the entry's
+  other problems.
+- New eval `deep-links-hosted-files`: the traps are in the hosted files and hosting, not the app config.
+
 ## 0.1.7 — 2026-12-20
 
 `app-store-review-guard`, `eas-build-submit`, `expo-ota-updates` and `expo-release-preflight`
