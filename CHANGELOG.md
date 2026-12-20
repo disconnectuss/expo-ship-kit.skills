@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.7 — 2026-12-20
+
+`app-store-review-guard`, `eas-build-submit`, `expo-ota-updates` and `expo-release-preflight`
+re-checked against Apple, Google Play and Expo docs on 2026-12-20; no rule had changed.
+
+- `app-store-review-guard`: the new age rating questions must be answered by 12 Jan 2027, and
+  Dating and Relationships forces an 18+ rating. Fixed a broken sentence in the Android target SDK note.
+- `expo-ota-updates`: only `Updates.channel` is documented as `null` in Expo Go and development builds.
+- `evals/deep-links-open-the-browser`: case file fixed so the eval loads and scaffolds its project.
+
 ## 0.1.6 — 2026-12-15
 
 - New skill `expo-deep-links`: iOS Universal Links and Android App Links. `check-links.mjs` checks

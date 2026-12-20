@@ -1,6 +1,6 @@
 # EAS Update set-up and troubleshooting
 
-Checked 2026-11-23 against Expo docs (expo-updates reference, runtime versions, environment
+Checked 2026-12-20 against Expo docs (expo-updates reference, runtime versions, environment
 variables, rollouts, rollbacks) and Expo SDK 58.
 
 ## Minimal set-up
@@ -38,8 +38,8 @@ projects. Exclude files with `.fingerprintignore`.
   same name).
 - `eas channel:list`, `eas channel:view production`, `eas branch:list`, `eas update:list`.
 - Point a channel at another branch: `eas channel:edit production --branch hotfix-1-4`.
-- `Updates.channel` and `Updates.runtimeVersion` in the app tell you what a build will accept; both
-  are `null` in Expo Go and development builds.
+- `Updates.channel` and `Updates.runtimeVersion` in the app tell you what a build will accept;
+  `Updates.channel` is `null` in Expo Go and development builds.
 
 ## Client behaviour (expo-updates)
 

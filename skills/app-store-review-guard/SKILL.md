@@ -4,8 +4,8 @@ description: Pre-submission review audit for Expo / React Native apps going to t
 license: MIT
 compatibility: Node.js 18+ for scripts/preflight.mjs. Works best inside the Expo project root.
 metadata:
-  version: "0.1.6"
-  rules-checked-on: "2026-11-22"
+  version: "0.1.7"
+  rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
 

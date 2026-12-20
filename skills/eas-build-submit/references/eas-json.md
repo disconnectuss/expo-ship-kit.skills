@@ -1,6 +1,6 @@
 # eas.json — annotated template and key reference
 
-Checked 2026-11-23 against Expo's eas.json reference and app-versions guide.
+Checked 2026-12-20 against Expo's eas.json reference and app-versions guide.
 
 ## Template (adapt, don't paste blindly)
 

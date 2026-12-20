@@ -15,7 +15,7 @@ Google has offered extensions to 1 November 2026 for apps that requested one in 
 that, updates below API 36 are refused at upload.
 
 Expo angle: the target SDK comes from the Expo SDK's defaults or `expo-build-properties`
-(`android.targetSdkVersion`). A manual override below 36 is a blocker. To confirm the real value, run
+(`android.targetSdkVersion`). A manual override below 36 is a blocker. To confirm the real value,
 check the Expo SDK's default (SDK 56–58 target 36), any `android.targetSdkVersion` in
 `android/gradle.properties` after `npx expo prebuild --platform android`, or the uploaded bundle in
 Play Console. Expect Google to require API 37 around August 2027.

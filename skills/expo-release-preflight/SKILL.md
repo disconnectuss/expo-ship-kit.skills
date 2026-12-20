@@ -4,8 +4,8 @@ description: Release-readiness check for Expo / React Native apps before cutting
 license: MIT
 compatibility: Node.js 18+ and git for scripts/release-check.mjs. Run inside the Expo project root.
 metadata:
-  version: "0.1.6"
-  rules-checked-on: "2026-11-22"
+  version: "0.1.7"
+  rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
 

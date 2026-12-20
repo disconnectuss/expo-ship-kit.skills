@@ -1,6 +1,6 @@
 # Submitting with EAS Submit
 
-Checked 2026-11-23 against Expo's EAS Submit docs.
+Checked 2026-12-20 against Expo's EAS Submit docs.
 
 ## iOS → App Store Connect / TestFlight
 
