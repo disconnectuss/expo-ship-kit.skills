@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: deep-links-hosted-files
+expected_outcome: |
+  Finds the problems in the hosted files and hosting, not the app config: AASA Team ID mismatch, AASA path pattern that misses /p/*, the .json extension on the AASA file, the bare-domain-to-www redirect, and an assetlinks fingerprint that isn't the Play app signing key.
+context:
+  scaffold_script: place-files.sh

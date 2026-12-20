@@ -1,0 +1,12 @@
+{
+  "cli": { "version": ">= 24.9.0", "appVersionSource": "remote" },
+  "build": {
+    "production": { "autoIncrement": true, "environment": "production" }
+  },
+  "submit": {
+    "production": {
+      "ios": { "appleTeamId": "ABCDE12345", "ascAppId": "6741234567" },
+      "android": { "track": "production" }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["FGHIJ67890.com.example.shop"],
+        "components": [{ "/": "/products/*" }]
+      }
+    ]
+  }
+}

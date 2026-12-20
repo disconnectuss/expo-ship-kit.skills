@@ -1,0 +1,12 @@
+{
+  "buildCommand": "npx expo export -p web",
+  "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [{ "type": "host", "value": "shop.example.com" }],
+      "destination": "https://www.shop.example.com/$1",
+      "permanent": true
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Shop",
+    "slug": "shop",
+    "version": "1.4.0",
+    "scheme": "shop",
+    "web": { "output": "static", "bundler": "metro" },
+    "plugins": ["expo-router"],
+    "ios": {
+      "bundleIdentifier": "com.example.shop",
+      "associatedDomains": ["applinks:shop.example.com"]
+    },
+    "android": {
+      "package": "com.example.shop",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [{ "scheme": "https", "host": "shop.example.com", "pathPrefix": "/p" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    }
+  }
+}
