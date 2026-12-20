@@ -100,13 +100,13 @@ pasted log or a question, so no script applied. The workflow fails if the agent'
 | review-notes-ev-charging-app | 1.00 | 1.00 |
 | triage-login-services-rejection | 1.00 | 1.00 |
 | deep-links-open-the-browser (20 Dec 2026, kit 0.1.6) | 1.00 | 1.00 |
-| deep-links-hosted-files (20 Dec 2026, kit 0.1.7, mean of 3 runs) | 0.80 | 0.93 |
+| deep-links-hosted-files (20 Dec 2026, kit 0.1.8, mean of 3 runs) | 1.00 | 1.00 |
 
 Single runs vary (a local run with Opus 5.5 the same day scored release-preflight 0.75 without the kit
 and triage 0.67 on both arms), so read the numbers as a direction, not a benchmark. The deep-links case
-scores the same on both arms: its two config mistakes are visible in app.json without the skill. The hosted-files case hides the
-mistakes in the AASA, assetlinks.json and vercel.json; without the kit the agent missed the AASA Team ID
-mismatch in all three runs.
+scores the same on both arms: its two config mistakes are visible in app.json without the skill. The hosted-files case hides five
+mistakes in the AASA, assetlinks.json and vercel.json; Sonnet 5.5 finds all of them without the kit too.
+(An earlier 0.80 vs 0.93 came from a grader that failed answers asking the user to confirm the Team ID.)
 
 ## License
 
