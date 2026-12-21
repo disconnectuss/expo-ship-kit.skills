@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: npm ci
+      - run: npm install
       - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.8/skills/expo-deep-links/scripts/check-links.mjs
       - run: >
           node "$RUNNER_TEMP/check-links.mjs" --offline
