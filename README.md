@@ -58,6 +58,39 @@ node skills/expo-deep-links/scripts/check-links.mjs --team-id ABCDE12345 --sha25
 
 Run them from your Expo project root (or pass `--project <dir>`).
 
+### In CI: deep link files
+
+The scripts have no dependencies and exit with 1 on errors, so they work as a CI step. This GitHub
+Actions job checks the deep link config and the files in `public/.well-known/` before they're deployed:
+
+```yaml
+# .github/workflows/deep-links.yml
+name: deep-links
+on:
+  pull_request:
+    paths: ["app.json", "app.config.*", "eas.json", "public/.well-known/**", "vercel.json"]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.8/skills/expo-deep-links/scripts/check-links.mjs
+      - run: >
+          node "$RUNNER_TEMP/check-links.mjs" --offline
+          --aasa public/.well-known/apple-app-site-association
+          --assetlinks public/.well-known/assetlinks.json
+          --sha256 "${{ vars.PLAY_APP_SIGNING_SHA256 }}"
+```
+
+`PLAY_APP_SIGNING_SHA256` is a repository variable (not a secret: the fingerprint is public in
+assetlinks.json) holding the App signing key SHA-256 from the Play Console. After a deploy, run the
+same script without `--offline`, `--aasa` and `--assetlinks` to check what the domain really serves;
+Apple's CDN can lag up to a day behind, and that shows as a warning, not a failure.
+
 ## Freshness
 
 Store rules and EAS behaviour change several times a year. Everything here was checked on
