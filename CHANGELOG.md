@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.10 — 2026-12-22
+
+- `app-store-review-guard`: every blocker and likely rejection in the report starts with its guideline
+  or policy in brackets (`[4.8]`, `[5.1.1(v) / Play account deletion]`). In the 0.1.9 eval the report
+  flagged the right problems without the numbers; with this change audit-flags-risky-expo-project
+  scores 1.00 in 3 of 3 runs (0.67 without the kit).
+- Eval `audit-clean-expo-project`: the empty `package-lock.json` is replaced with one that matches
+  `package.json`.
+
 ## 0.1.9 — 2026-12-22
 
 Fixes from a full audit. Every fix has a test; the suite is split per skill under `tests/`.

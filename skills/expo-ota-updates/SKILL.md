@@ -4,7 +4,7 @@ description: Ship JavaScript fixes to Expo / React Native apps over the air with
 license: MIT
 compatibility: Node.js 18+ and git for scripts/ota-or-build.mjs. EAS CLI for the commands.
 metadata:
-  version: "0.1.9"
+  version: "0.1.10"
   rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---

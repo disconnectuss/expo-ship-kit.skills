@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: 22
       - run: npm install # app.config.* is resolved with the project's own expo package
-      - run: curl -fsSL -o "$RUNNER_TEMP/release-check.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.9/skills/expo-release-preflight/scripts/release-check.mjs
+      - run: curl -fsSL -o "$RUNNER_TEMP/release-check.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.10/skills/expo-release-preflight/scripts/release-check.mjs
       - run: node "$RUNNER_TEMP/release-check.mjs" --profile production
 ```
 
@@ -106,7 +106,7 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.9/skills/expo-deep-links/scripts/check-links.mjs
+      - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.10/skills/expo-deep-links/scripts/check-links.mjs
       - run: >
           node "$RUNNER_TEMP/check-links.mjs" --offline
           --aasa public/.well-known/apple-app-site-association
@@ -155,8 +155,8 @@ fails if the agent's shell was blocked or any run errored.
 
 | Case | Without kit | With kit |
 |---|---|---|
-| audit-clean-expo-project | 0.33 | 0.33 |
-| audit-flags-risky-expo-project | 0.50 | 0.67 |
+| audit-clean-expo-project (kit 0.1.10, 3 runs) | 0.33 | 0.33 |
+| audit-flags-risky-expo-project (kit 0.1.10, 3 runs) | 0.67 | 1.00 |
 | ota-hotfix-vs-native-change | 1.00 | 1.00 |
 | release-preflight-finds-config-traps | 1.00 | 1.00 |
 | build-submit-diagnoses-play-draft | 1.00 | 1.00 |
@@ -165,14 +165,15 @@ fails if the agent's shell was blocked or any run errored.
 | deep-links-open-the-browser | 0.67 | 1.00 |
 | deep-links-hosted-files | 1.00 | 1.00 |
 
-Single runs vary, so read the numbers as a direction, not a benchmark. With the kit, the two audit cases scored
-higher in the 0.1.5 run (risky 1.00, clean 0.67). `preflight.mjs` prints the same findings for both
-projects in 0.1.8 and 0.1.9, so the points were lost in the agent's report:
+Single runs vary, so read the numbers as a direction, not a benchmark. The two audit rows are from a
+second run the same day with kit 0.1.10 (3 runs per arm, every run scoring the same):
 
-- **audit-flags-risky-expo-project:** the report flags the missing account deletion and Google Sign-In
-  without Sign in with Apple, but doesn't cite 5.1.1(v) and 4.8, which those graders require.
-- **audit-clean-expo-project:** the script found 0 errors and 0 warnings, but the agent called the
-  fixture's empty `package-lock.json` a build blocker, so the verdict wasn't "Ready".
+- **audit-flags-risky-expo-project:** in 0.1.9 the report flagged the missing account deletion and
+  Google Sign-In without Sign in with Apple but didn't cite 5.1.1(v) and 4.8, which those graders
+  require (0.67). 0.1.10 tells the agent to put the guideline on every finding.
+- **audit-clean-expo-project:** `preflight.mjs` finds 0 errors and 0 warnings, but the agent still finds
+  things in the fixture to block on: a lockfile with no transitive dependencies, a plain green
+  placeholder icon, and no safe-area handling. The fixture needs a rework before this row means much.
 - **review-notes-ev-charging-app:** both arms miss where to find route sharing and the dark mode toggle.
 
 The hosted-files case hides five mistakes in the AASA, assetlinks.json and vercel.json; Sonnet finds them
