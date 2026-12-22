@@ -11,7 +11,9 @@
 // may need network). Exit codes: 0 = no blockers, 1 = blockers, 2 = could not run.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { execSync, spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
@@ -32,14 +34,41 @@ const err = (...a) => add("error", ...a);
 const warn = (...a) => add("warning", ...a);
 const info = (...a) => add("info", ...a);
 
+const exists = (p) => fs.existsSync(p);
+// Expo and EAS read app.json and eas.json as JSON5, so allow comments and trailing commas outside strings.
+const parseJsonc = (text) => {
+  let out = "";
+  for (let i = 0, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (!(c === "," && /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/.test(text.slice(i + 1)))) {
+      if (c === '"') inString = true;
+      out += c;
+    }
+  }
+  return JSON.parse(out.replace(/^\uFEFF/, ""));
+};
+
+// undefined = missing, null = present but not valid JSON
 const readJson = (p) => {
+  if (!exists(p)) return undefined;
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8"));
+    return parseJsonc(fs.readFileSync(p, "utf8"));
   } catch {
-    return undefined;
+    return null;
   }
 };
-const exists = (p) => fs.existsSync(p);
+// Resolve like Node does, so hoisted monorepo node_modules count.
+const isInstalled = (name) =>
+  (createRequire(path.join(projectDir, "package.json")).resolve.paths(name) ?? []).some((dir) => exists(path.join(dir, name, "package.json")));
 const sh = (cmd, timeout = 60_000) => {
   try {
     return execSync(cmd, { cwd: projectDir, stdio: ["ignore", "pipe", "ignore"], timeout }).toString();
@@ -61,7 +90,7 @@ function loadConfig() {
     if (!j) fail(`Could not read --config ${explicit}`);
     return { config: j.expo ?? j.exp ?? j, source: explicit };
   }
-  if (exists(path.join(projectDir, "node_modules", "expo"))) {
+  if (isInstalled("expo")) {
     const out = sh("npx --no-install expo config --json");
     if (out) {
       try {
@@ -71,6 +100,7 @@ function loadConfig() {
     }
   }
   const appJson = readJson(path.join(projectDir, "app.json"));
+  if (appJson === null) fail("app.json is not valid JSON.");
   if (appJson) return { config: appJson.expo ?? appJson, source: "app.json" };
   if (exists(path.join(projectDir, "app.config.ts")) || exists(path.join(projectDir, "app.config.js")))
     fail("Found app.config.* but could not resolve it. Run `npm install`, or pass --config with `npx expo config --json` output.");
@@ -85,12 +115,6 @@ const eas = readJson(path.join(projectDir, "eas.json"));
 const ios = config.ios ?? {};
 const android = config.android ?? {};
 const plugins = config.plugins ?? [];
-const plugin = (name) => {
-  for (const p of plugins) {
-    if (p === name) return { options: {} };
-    if (Array.isArray(p) && p[0] === name) return { options: p[1] ?? {} };
-  }
-};
 const expoMajor = Number(String(deps.expo ?? "").match(/(\d+)/)?.[1]) || undefined;
 
 // ---------- git ----------
@@ -100,6 +124,26 @@ const gitIgnored = (rel) => {
   const r = spawnSync("git", ["check-ignore", "-q", rel], { cwd: projectDir });
   return r.status === 0;
 };
+// With a .easignore, EAS uploads based on it instead of .gitignore. Match it gitignore-style in an empty scratch repo.
+const hasEasignore = exists(path.join(projectDir, ".easignore"));
+let easignoreRepo;
+if (hasEasignore) {
+  try {
+    easignoreRepo = fs.mkdtempSync(path.join(os.tmpdir(), "easignore-"));
+    process.on("exit", () => fs.rmSync(easignoreRepo, { recursive: true, force: true }));
+    if (spawnSync("git", ["init", "-q"], { cwd: easignoreRepo }).status !== 0) easignoreRepo = undefined;
+  } catch {
+    easignoreRepo = undefined;
+  }
+  if (!easignoreRepo) info("Files", "Found .easignore but couldn't evaluate it (is git installed?), so the \"won't be uploaded\" checks were skipped.", "Make sure .easignore doesn't exclude files app config references.");
+}
+const uploadIgnored = (rel) => {
+  if (!hasEasignore) return gitIgnored(rel);
+  if (!easignoreRepo) return false;
+  const r = spawnSync("git", ["-c", `core.excludesFile=${path.join(projectDir, ".easignore")}`, "check-ignore", "-q", "--no-index", rel], { cwd: easignoreRepo });
+  return r.status === 0;
+};
+const ignoredBy = hasEasignore ? "excluded by .easignore" : "gitignored";
 if (!isGit) {
   warn("Git", "Project is not a git repository.", "EAS Build uploads a git-tracked archive by default; initialise git or set EAS_NO_VCS=1 knowingly.");
 } else {
@@ -116,17 +160,20 @@ if (!isGit) {
 // ---------- referenced files exist and aren't gitignored ----------
 const fileRefs = [];
 const ref = (label, p) => typeof p === "string" && !/^https?:/.test(p) && fileRefs.push([label, p]);
-ref("icon", config.icon);
-ref("ios.icon", typeof ios.icon === "string" ? ios.icon : undefined);
-ref("splash.image", config.splash?.image);
-ref("android.adaptiveIcon.foregroundImage", android.adaptiveIcon?.foregroundImage);
-ref("android.adaptiveIcon.monochromeImage", android.adaptiveIcon?.monochromeImage);
+// Every image the native build reads: any icon/image key anywhere in config (web excluded), incl. plugin options.
+const imageKey = /^(icon|image|foregroundImage|backgroundImage|monochromeImage)$/;
+const refImages = (v, label) => {
+  if (!v || typeof v !== "object") return;
+  for (const [k, x] of Object.entries(v)) {
+    const l = label ? `${label}.${k}` : k;
+    if (typeof x === "string") imageKey.test(k) && ref(l, x);
+    else if (l !== "web" && l !== "plugins") refImages(x, l);
+  }
+};
+refImages(config, "");
+for (const p of plugins) if (Array.isArray(p)) refImages(p[1], String(p[0]));
 ref("android.googleServicesFile", android.googleServicesFile);
 ref("ios.googleServicesFile", ios.googleServicesFile);
-ref("notification.icon", config.notification?.icon);
-const splashPlugin = plugin("expo-splash-screen")?.options;
-ref("expo-splash-screen image", splashPlugin?.image);
-ref("expo-notifications icon", plugin("expo-notifications")?.options?.icon);
 
 for (const [label, rel] of fileRefs) {
   const abs = path.resolve(projectDir, rel);
@@ -134,15 +181,15 @@ for (const [label, rel] of fileRefs) {
     // google services files are often injected from EAS file env vars
     const envish = /googleServicesFile/.test(label);
     const dynamic = source !== "app.json";
-    (envish && dynamic ? warn : err)("Files", `${label} points to ${rel}, which doesn't exist${gitIgnored(rel) ? " and is gitignored" : ""}.`,
+    (envish && dynamic ? warn : err)("Files", `${label} points to ${rel}, which doesn't exist${uploadIgnored(rel) ? ` and is ${ignoredBy}` : ""}.`,
       envish
         ? dynamic
           ? "If an EAS file environment variable supplies it (e.g. GOOGLE_SERVICES_JSON), make sure app.config resolves process.env.GOOGLE_SERVICES_JSON ?? './google-services.json' and the variable exists in this environment."
           : "app.json can't read env vars, so this build will fail. Create an EAS file variable (`eas env:set --name GOOGLE_SERVICES_JSON --type file --visibility secret --environment production`), move to app.config.js, and set googleServicesFile: process.env.GOOGLE_SERVICES_JSON ?? './google-services.json'."
         : "Fix the path or add the file.");
-  } else if (gitIgnored(rel)) {
-    err("Files", `${label} (${rel}) is gitignored, so it won't be uploaded to EAS Build.`,
-      "Commit it, or upload it as an EAS file environment variable (secret visibility) and read the path from process.env in app.config.js.");
+  } else if (uploadIgnored(rel)) {
+    err("Files", `${label} (${rel}) is ${ignoredBy}, so it won't be uploaded to EAS Build.`,
+      (hasEasignore ? "Remove it from .easignore, or upload" : "Commit it, or upload") + " it as an EAS file environment variable (secret visibility) and read the path from process.env in app.config.js.");
   }
 }
 
@@ -159,11 +206,11 @@ if (locks.length > 1) warn("Dependencies", `Multiple lockfiles: ${locks.join(", 
 // ---------- CNG drift ----------
 const nativeDirs = ["ios", "android"].filter((d) => exists(path.join(projectDir, d)));
 if (nativeDirs.length) {
-  const tracked = nativeDirs.filter((d) => !gitIgnored(d));
+  const tracked = nativeDirs.filter((d) => !uploadIgnored(`${d}/`));
   if (tracked.length)
-    warn("Native config (CNG)", `${tracked.join(" & ")} folder(s) are committed. EAS won't run prebuild, so changes to app.json (plugins, permissions, icons, versions) won't reach the build.`,
+    warn("Native config (CNG)", `${tracked.join(" & ")} folder(s) are ${hasEasignore ? "uploaded (not in .easignore)" : "committed"}. EAS won't run prebuild, so changes to app.json (plugins, permissions, icons, versions) won't reach the build.`,
       "Either gitignore ios/ and android/ and let EAS prebuild (Continuous Native Generation), or apply config changes in the native projects too. Run `npx expo prebuild --clean` locally if you mean to regenerate them.");
-  else info("Native config (CNG)", `${nativeDirs.join(" & ")} exist locally but are gitignored; EAS will prebuild from app config.`);
+  else info("Native config (CNG)", `${nativeDirs.join(" & ")} exist locally but are ${ignoredBy}; EAS will prebuild from app config.`);
 }
 
 // ---------- versions ----------
@@ -176,8 +223,10 @@ if (eas && !eas.cli?.appVersionSource)
   warn("Versions", "eas.json has no cli.appVersionSource.", 'Set it explicitly; "remote" (with autoIncrement on production) is the recommended setup.');
 if (isGit && version) {
   const tags = (sh("git tag --list") ?? "").split("\n").map((t) => t.trim());
-  const hit = tags.find((t) => t === version || t === `v${version}` || t.endsWith(`@${version}`));
-  if (hit)
+  const isVersionTag = (t) => t === version || t === `v${version}` || t.endsWith(`@${version}`);
+  const hit = tags.find(isVersionTag);
+  // A tag on HEAD is this release's own tag, not a reused version.
+  if (hit && !(sh("git tag --points-at HEAD") ?? "").split("\n").some((t) => isVersionTag(t.trim())))
     warn("Versions", `A git tag "${hit}" already exists for version ${version}.`,
       "If this is a new store release, bump `version` (App Store Connect rejects re-using a version that was already released).");
 }
@@ -188,7 +237,9 @@ if (!remote) {
 
 // ---------- eas.json profile ----------
 let profile;
-if (!eas) {
+if (eas === null) {
+  err("EAS", "eas.json isn't valid JSON (comments or trailing commas?), so its build profile checks were skipped.", "Fix the syntax (eas.json is plain JSON) and re-run.");
+} else if (!eas) {
   warn("EAS", "No eas.json.", "Run `eas build:configure` (skip if you don't build with EAS).");
 } else {
   const builds = eas.build ?? {};
@@ -259,6 +310,10 @@ if ((has("expo-router") || has("expo-linking")) && !config.scheme)
   warn("Linking", "expo-router / expo-linking is installed but no `scheme` is set.", "Set a unique `scheme` (e.g. \"myapp\") or deep links and auth redirects won't open the app.");
 
 // ---------- source scan ----------
+// Not shipped in the app bundle: native/build output, tests, e2e, tooling and backend code.
+const skipDirs = ["node_modules", "ios", "android", "dist", "build", "web-build", "coverage", "e2e", "detox", "__tests__", "__mocks__", "mocks", "test", "tests"];
+// Only at the project root: a nested src/server/ can be app code.
+const rootSkipDirs = ["scripts", "supabase", "server"];
 function* walk(dir, depth = 0) {
   if (depth > 8) return;
   let entries;
@@ -268,15 +323,21 @@ function* walk(dir, depth = 0) {
     return;
   }
   for (const e of entries) {
-    if (e.name.startsWith(".") || ["node_modules", "ios", "android", "dist", "build", "web-build", "coverage"].includes(e.name)) continue;
+    if (e.name.startsWith(".") || skipDirs.includes(e.name) || (depth === 0 && rootSkipDirs.includes(e.name))) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) yield* walk(p, depth + 1);
-    else if (/\.(tsx?|jsx?|mjs|cjs)$/.test(e.name) && !/\.(test|spec|stories)\./.test(e.name) && !/^(app\.config|metro\.config|babel\.config|jest\.)/.test(e.name)) yield p;
+    else if (/\.(tsx?|jsx?|mjs|cjs)$/.test(e.name) && !/\.(test|spec|stories|e2e)\./.test(e.name) && !/^(app\.config|metro\.config|babel\.config|jest\.)/.test(e.name)) yield p;
   }
 }
+const localUrlRe = /https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|192\.168\.\d+\.\d+|0\.0\.0\.0)(:\d+)?/;
+const leakRe = /\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}|\b[rs]k_live_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}/;
 const envUsed = new Set();
 const localUrls = [];
 const leaks = [];
+// extra ships inside the app manifest, so it's as public as the bundle.
+const extraJson = JSON.stringify(config.extra ?? {});
+if (localUrlRe.test(extraJson)) localUrls.push("app config extra");
+if (leakRe.test(extraJson)) leaks.push("app config extra");
 let consoleLogs = 0;
 let files = 0;
 for (const f of walk(projectDir)) {
@@ -292,9 +353,9 @@ for (const f of walk(projectDir)) {
   for (const m of src.matchAll(/process\.env\.(EXPO_PUBLIC_[A-Z0-9_]+)/g)) envUsed.add(m[1]);
   const lines = src.split("\n");
   lines.forEach((line, i) => {
-    if (/https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|192\.168\.\d+\.\d+|0\.0\.0\.0)(:\d+)?/.test(line) && !/^\s*(\/\/|\*)/.test(line))
+    if (localUrlRe.test(line) && !/^\s*(\/\/|\*)/.test(line))
       localUrls.push(`${rel}:${i + 1}`);
-    if (/\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}|\bsk_live_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}/.test(line)) leaks.push(`${rel}:${i + 1}`);
+    if (leakRe.test(line)) leaks.push(`${rel}:${i + 1}`);
   });
   consoleLogs += (src.match(/console\.log\(/g) ?? []).length;
 }
@@ -334,7 +395,7 @@ if (!["@sentry/react-native", "@bugsnag/expo", "@bugsnag/react-native", "@react-
   info("Monitoring", "No crash/error reporting SDK found.", "Add one (Sentry, Crashlytics, expo-observe…) before a release so you see crashes from real devices; upload source maps.");
 
 // ---------- optional: expo-doctor & dependency alignment ----------
-if (runExpoChecks && !exists(path.join(projectDir, "node_modules", "expo"))) {
+if (runExpoChecks && !isInstalled("expo")) {
   warn("Dependencies", "Skipped expo-doctor / `expo install --check`: dependencies aren't installed.", "Run your package manager's install, then re-run with --run-expo-checks.");
 } else if (runExpoChecks) {
   const npx = (npxArgs, timeout) => spawnSync("npx", npxArgs, { cwd: projectDir, encoding: "utf8", timeout, shell: process.platform === "win32" });

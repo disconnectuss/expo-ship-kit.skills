@@ -11,9 +11,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
 
 const RULES_CHECKED_ON = "2026-12-20";
 const MIN_ANDROID_TARGET_SDK = 36; // Google Play, new apps + updates, since 2026-08-31
+// Same constants and imageTooOld() as eas-build-submit/check-eas-config.mjs; keep the two in sync.
+const MIN_XCODE = 26;
+const MIN_XCODE_SINCE = "2026-04-28";
+const FIRST_SDK_ON_MIN_XCODE = 54; // EAS `sdk-<N>` aliases: sdk-53 and older build with Xcode 16 or earlier
+const imageTooOld = (img) => {
+  const xcode = String(img).match(/xcode-(\d+)/i);
+  const sdk = String(img).match(/^sdk-(\d+)$/i);
+  return xcode ? Number(xcode[1]) < MIN_XCODE : sdk ? Number(sdk[1]) < FIRST_SDK_ON_MIN_XCODE : false;
+};
 
 // ---------- args ----------
 const args = process.argv.slice(2);
@@ -34,11 +44,40 @@ const err = (...a) => add("error", ...a);
 const warn = (...a) => add("warning", ...a);
 const info = (...a) => add("info", ...a);
 
+// Expo and EAS read app.json and eas.json as JSON5, so allow comments and trailing commas outside strings.
+const parseJsonc = (text) => {
+  let out = "";
+  for (let i = 0, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (!(c === "," && /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/.test(text.slice(i + 1)))) {
+      if (c === '"') inString = true;
+      out += c;
+    }
+  }
+  return JSON.parse(out.replace(/^\uFEFF/, ""));
+};
+
+// undefined = missing file, null = present but not valid JSON.
 const readJson = (p) => {
+  let text;
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8"));
+    text = fs.readFileSync(p, "utf8");
   } catch {
     return undefined;
+  }
+  try {
+    return parseJsonc(text);
+  } catch {
+    return null;
   }
 };
 const exists = (p) => {
@@ -50,15 +89,21 @@ const exists = (p) => {
   }
 };
 
+// `root` is the whole app.json: some libraries (react-native-google-mobile-ads) read keys beside "expo".
 function loadConfig() {
   const explicit = opt("--config");
   if (explicit) {
     const j = readJson(path.resolve(explicit));
     if (!j) fail(`Could not read --config ${explicit}`);
-    return { config: j.expo ?? j.exp ?? j, source: explicit };
+    return { config: j.expo ?? j.exp ?? j, source: explicit, root: j };
   }
+  const appJson = readJson(path.join(projectDir, "app.json"));
+  if (appJson === null) fail("app.json is not valid JSON.");
+  const dynamic = ["ts", "js", "mjs", "cjs"].map((e) => `app.config.${e}`).find((f) => exists(path.join(projectDir, f)));
+  // Every node_modules dir Node would search, so hoisted monorepo installs count.
+  const expoInstalled = (createRequire(path.join(projectDir, "package.json")).resolve.paths("expo") ?? []).some((dir) => exists(path.join(dir, "expo", "package.json")));
   // Prefer the resolved config (handles app.config.js/ts). Not --type public: it strips ios.config / android.config.
-  if (exists(path.join(projectDir, "node_modules", "expo"))) {
+  if (expoInstalled) {
     try {
       const out = execSync("npx --no-install expo config --json", {
         cwd: projectDir,
@@ -66,19 +111,19 @@ function loadConfig() {
         timeout: 60_000,
       }).toString();
       const j = JSON.parse(out);
-      return { config: j.exp ?? j, source: "npx expo config" };
+      return { config: j.exp ?? j, source: "npx expo config", root: appJson };
     } catch {
       /* fall through */
     }
   }
-  const appJson = readJson(path.join(projectDir, "app.json"));
-  if (appJson) return { config: appJson.expo ?? appJson, source: "app.json" };
-  if (exists(path.join(projectDir, "app.config.ts")) || exists(path.join(projectDir, "app.config.js"))) {
+  // app.json alone would miss whatever app.config.* changes.
+  if (dynamic)
     fail(
-      "Found app.config.* but could not resolve it. Run `npm install` first, or pass " +
-        "--config with the output of `npx expo config --json`."
+      `Found ${dynamic} but could not resolve it. ` +
+        (expoInstalled ? "`npx expo config` failed; run it to see why, " : "Run `npm install`, ") +
+        "or pass --config with the output of `npx expo config --json`."
     );
-  }
+  if (appJson) return { config: appJson.expo ?? appJson, source: "app.json", root: appJson };
   fail("No app.json / app.config.* found. Run from the Expo project root or pass --project.");
 }
 
@@ -158,7 +203,7 @@ function sourceContains(regex) {
 }
 
 // ---------- load ----------
-const { config, source } = loadConfig();
+const { config, source, root } = loadConfig();
 const pkg = readJson(path.join(projectDir, "package.json")) ?? {};
 const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
 const has = (name) => Object.prototype.hasOwnProperty.call(deps, name);
@@ -195,22 +240,31 @@ if (!remoteVersions) {
 }
 
 // ---------- eas.json ----------
-if (!eas) {
+// Profiles inherit with "extends": top-level keys plus ios/android/env merge shallowly, the child wins.
+const resolveProfile = (builds, name, seen = new Set()) => {
+  const p = builds[name];
+  if (!p?.extends || seen.has(name)) return p;
+  seen.add(name);
+  const base = resolveProfile(builds, p.extends, seen) ?? {};
+  return { ...base, ...p, ios: { ...base.ios, ...p.ios }, android: { ...base.android, ...p.android }, env: { ...base.env, ...p.env } };
+};
+
+if (eas === undefined) {
   info("both", "EAS", "No eas.json found.", "Skip if you build outside EAS.");
+} else if (eas === null) {
+  err("both", "EAS", "eas.json isn't valid JSON (comments or trailing commas?), so its build profile checks were skipped.",
+    "Fix the syntax; EAS CLI rejects the file too.");
 } else {
-  const prod = eas.build?.production;
+  const prod = resolveProfile(eas.build ?? {}, "production");
   if (!prod) warn("both", "EAS", "No `build.production` profile in eas.json.", "Add one for store builds.");
   else {
     if (prod.developmentClient) err("both", "2.1 / Play quality", "Production profile has `developmentClient: true`.", "Never submit a dev-client build.");
     if (prod.distribution === "internal") err("both", "EAS", "Production profile uses `distribution: internal`.", "Store builds need `distribution: store` (default).");
     const img = prod.ios?.image;
-    // EAS image aliases: sdk-53 and older map to Xcode 16 or earlier; `latest` is Xcode 27 (Oct 2026).
-    const xc = String(img ?? "").match(/xcode-(\d+)/i);
-    const sdkAlias = String(img ?? "").match(/^sdk-(\d+)$/);
-    const tooOld = xc ? Number(xc[1]) < 26 : sdkAlias ? Number(sdkAlias[1]) < 54 : false;
-    if (shipsIos && img && tooOld)
-      err("ios", "Upload: SDK minimum", `Pinned iOS build image "${img}" uses Xcode older than 26.`,
-        "Since 2026-04-28 uploads must be built with Xcode 26+ / iOS 26 SDK. Remove `ios.image` (EAS picks `auto` for your SDK) or upgrade the Expo SDK.");
+    // `latest` is Xcode 27 (Oct 2026).
+    if (shipsIos && img && imageTooOld(img))
+      err("ios", "Upload: SDK minimum", `Pinned iOS build image "${img}" uses Xcode older than ${MIN_XCODE}.`,
+        `Since ${MIN_XCODE_SINCE} uploads must be built with Xcode ${MIN_XCODE}+ / iOS ${MIN_XCODE} SDK. Remove \`ios.image\` (EAS picks \`auto\` for your SDK) or upgrade the Expo SDK.`);
     if (shipsIos && img === "latest" && expoMajor && expoMajor < 58) {
       const scene = plugin(config, "expo-build-properties")?.options?.ios?.enableSceneSupport;
       if (!scene)
@@ -240,7 +294,7 @@ if (shipsIos && typeof iconPath === "string") {
 }
 
 // ---------- permission strings (Apple 5.1.1(ii)) ----------
-const GENERIC = /(needs?|requires?|wants?) (access|permission)|allow \$\(PRODUCT_NAME\)|\$\(PRODUCT_NAME\) (needs|would like)|^this app (uses|needs|requires)|^(camera|location|photo|microphone) (access|permission)|lorem|todo|placeholder/i;
+const GENERIC = /(needs?|requires?|wants?) (access|permission)|allow \$\(PRODUCT_NAME\)|\$\(PRODUCT_NAME\) (needs|would like)|^this app (uses|needs|requires)|^(camera|location|photo|microphone) (access|permission)|\b(lorem|todo|placeholder)\b/i;
 
 const EXAMPLES = {
   Camera: "Scan the QR code on a charging station to start your session.",
@@ -257,7 +311,8 @@ const exampleFor = (key) => {
   return EXAMPLES[k ?? "Camera"];
 };
 
-function checkString(key, value, where) {
+// `plist` picks the example: a label like "expo-camera → microphonePermission" would match Camera first.
+function checkString(key, value, where, plist = key) {
   if (value === false) return; // explicitly disabled
   if (typeof value !== "string" || !value.trim()) {
     err("ios", "5.1.1(ii)", `${key} is empty (${where}).`, "Write a purpose string that names the feature and the benefit.");
@@ -265,7 +320,7 @@ function checkString(key, value, where) {
   }
   if (value.trim().length < 25 || GENERIC.test(value))
     warn("ios", "5.1.1(ii)", `${key} looks generic: "${value}" (${where}).`,
-      `Say what the app does with it and why it helps the user, e.g. "${exampleFor(key)}"`);
+      `Say what the app does with it and why it helps the user, e.g. "${exampleFor(plist)}"`);
 }
 
 for (const [k, v] of Object.entries(infoPlist)) {
@@ -289,12 +344,14 @@ const PERMISSION_LIBS = [
 ];
 
 if (shipsIos) {
+  // Several plugins write the same key (expo-camera and expo-image-picker both set NSCameraUsageDescription); one custom string covers it.
+  const setByPlugin = new Set(PERMISSION_LIBS.filter(({ lib, opts }) => opts.some((o) => plugin(config, lib)?.options?.[o] !== undefined)).map((l) => l.plist));
   for (const { lib, plist, opts, optional } of PERMISSION_LIBS) {
     if (!has(lib)) continue;
     const pl = plugin(config, lib);
     const optVal = opts.map((o) => pl?.options?.[o]).find((v) => v !== undefined);
-    if (optVal !== undefined) checkString(`${lib} → ${opts.find((o) => pl?.options?.[o] !== undefined)}`, optVal, "plugin option");
-    else if (infoPlist[plist] === undefined && !optional)
+    if (optVal !== undefined) checkString(`${lib} → ${opts.find((o) => pl?.options?.[o] !== undefined)}`, optVal, "plugin option", plist);
+    else if (infoPlist[plist] === undefined && !setByPlugin.has(plist) && !optional)
       warn("ios", "5.1.1(ii)", `${lib} is installed but ${plist} is not customised; Expo's generic default will be used.`,
         `Add ["${lib}", { "${opts[0]}": "<specific reason>" }] to plugins, or set ios.infoPlist.${plist}.`);
   }
@@ -368,7 +425,7 @@ const authLibs = hasAny([
   "better-auth", "@better-auth/expo", "appwrite", "react-native-appwrite",
 ]);
 if (authLibs.length) {
-  const hit = sourceContains(/delete[\s_-]?(my[\s_-]?)?account|deleteAccount|deleteUser|account[\s_-]?deletion|hesab[ıi]m[ıi]? sil|konto l[öo]schen|elimina(re)? (l'?)?account/i);
+  const hit = sourceContains(/delete[\s_-]?((my|your)[\s_-]?)?account|deleteUser|close[\s_-]?account|account[\s_-]?deletion|hesab[ıi]m[ıi]? sil|konto l[öo]schen|elimina(re)? (l'?)?account/i);
   if (hit === null)
     err("both", "5.1.1(v) / Play User Data", `Account libraries found (${authLibs.join(", ")}) but no account-deletion code was found in source.`,
       "Add an in-app 'Delete account' flow. Google Play also needs a public web link for deletion in the Data safety form.");
@@ -415,7 +472,7 @@ if (has("expo-updates")) {
 
 // ---------- AdMob app IDs (crash on launch → 2.1) ----------
 if (has("react-native-google-mobile-ads")) {
-  const top = config["react-native-google-mobile-ads"] ?? {};
+  const top = root?.["react-native-google-mobile-ads"] ?? config["react-native-google-mobile-ads"] ?? {};
   const po = plugin(config, "react-native-google-mobile-ads")?.options ?? {};
   const iosId = top.ios_app_id ?? po.iosAppId;
   const andId = top.android_app_id ?? po.androidAppId;
@@ -426,7 +483,7 @@ if (has("react-native-google-mobile-ads")) {
 
 // ---------- secrets in the client bundle ----------
 {
-  const leak = sourceContains(/EXPO_PUBLIC_[A-Z0-9_]*(OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL|REPLICATE|STRIPE_SECRET|SECRET)[A-Z0-9_]*|\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}|\bsk_live_[A-Za-z0-9]{10,}/);
+  const leak = sourceContains(/EXPO_PUBLIC_[A-Z0-9_]*((OPENAI|ANTHROPIC|GEMINI|GROQ|MISTRAL|REPLICATE)[A-Z0-9_]*(KEY|TOKEN|SECRET)|SECRET(_KEY)?)\b|\bsk-(proj-|ant-)?[A-Za-z0-9_-]{20,}|\bsk_live_[A-Za-z0-9]{10,}/);
   if (leak)
     err("both", "1.6 Data security", `Looks like a secret API key ships in the app (${leak}).`,
       "EXPO_PUBLIC_* values and literals are readable by anyone with the binary. Move the call behind your backend and rotate the key.");
@@ -435,7 +492,7 @@ if (has("react-native-google-mobile-ads")) {
 // ---------- ratings (5.6.1) ----------
 if (scanSource) {
   // Asking for a specific rating is a violation even when the system review API is used.
-  const stars = sourceContains(/\b5[- ]?stars?\b|five stars|5 y[ıi]ld[ıi]z/i);
+  const stars = sourceContains(/\b(give|leave|rate)\s+(us\s+)?(a\s+)?(5|five)[- ]?stars?\b|(?<![\d.,])\b(5|be[şs])\s+y[ıi]ld[ıi]z\s+ver/i);
   if (stars) err("both", "5.6.1 / 3.2.2(x) Ratings", `Text asks for a specific star rating (${stars}).`, "Never ask for a particular rating. Use expo-store-review's requestReview() with neutral wording.");
   const usesReviewApi = has("expo-store-review") || has("react-native-rate") || has("react-native-in-app-review");
   const hit = stars || usesReviewApi ? undefined : sourceContains(/rate (us|this app)|leave (us )?a review/i);

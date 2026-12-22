@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.9 — 2026-12-22
+
+Fixes from a full audit. Every fix has a test; the suite is split per skill under `tests/`.
+
+- All scripts: app.json and eas.json are read the way Expo and EAS read them (JSON5: comments,
+  trailing commas, a BOM). A file that still can't be parsed is reported instead of being treated as
+  missing, so a broken eas.json no longer lets a dev-client production profile pass. `expo` hoisted to
+  a monorepo root now counts as installed.
+- `ota-or-build.mjs`: files no rule recognises go on the verify list instead of counting as OTA-safe;
+  native sources anywhere (e.g. `packages/x/ios/A.swift`), renames out of `ios/` and non-ASCII names
+  are caught. A version bump under the `nativeVersion` policy needs a build. `--head` is validated.
+  Every icon/image in the config counts as native (including `android.icon` and plugin options), and
+  hoisted native packages are found.
+- `preflight.mjs`: `app.config.*` that can't be resolved stops (exit 2) instead of quietly auditing
+  app.json; eas.json `extends` is resolved. Fewer false blockers: rating displays ("4.5 stars"),
+  "Delete your account", `EXPO_PUBLIC_*_PROXY_URL`, AdMob config at the app.json root, permission
+  strings already set by another plugin, words containing "todo".
+- `check-eas-config.mjs`: `extends` is resolved; only the profile named `production` gets store-build
+  rules (not `preprod`); `EXPO_PUBLIC_` env keys aren't called secrets; credentials outside the repo
+  aren't "not gitignored"; a `null` profile is reported instead of crashing. The too-old build image
+  rule now matches preflight.mjs exactly.
+- `diagnose-build-log.mjs`: a `.json` syntax error isn't a JS bundling failure; fixes that change the
+  binary say "rebuild"; `--json` errors are JSON.
+- `release-check.mjs`: honours `.easignore`; scans config `extra` for local URLs and keys (and Stripe
+  `rk_live_` keys everywhere); skips `e2e/`, test folders and root `scripts/`, `supabase/`, `server/`;
+  no "tag already exists" warning for the tag on the commit being released.
+- `check-links.mjs`: a string `appIDs` no longer crashes; `?`/`#` components don't cause false
+  path warnings; vercel `/:path(.*)` catch-all redirects are caught; a local file is checked once for
+  all hosts; an empty `--sha256` or `--team-id` (unset CI variable) stops instead of skipping the check.
+- `eval` workflow fails when any run errored, not only on sandbox errors. SECURITY.md lists
+  check-links' network requests and `expo config` call.
+
 ## 0.1.8 — 2026-12-20
 
 - `check-links.mjs`: warns when the AASA components don't cover a path an Android intent filter

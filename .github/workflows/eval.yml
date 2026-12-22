@@ -40,11 +40,13 @@ jobs:
           RUNS: ${{ inputs.runs }}
           CASE: ${{ inputs.case }}
           MAX_COST: ${{ inputs.max_cost_usd }}
-      # A run whose shell was blocked still gets graded, so fail loudly instead of reporting no-script scores.
+      # A run whose shell was blocked, or that errored, still gets a score (0), so fail loudly instead of reporting it.
       - run: >
           node -e 'const r=require("./evals/results/ci.json");
           const blocked=JSON.stringify(r).match(/apply-seccomp|nested userns|Bash-granting evaluation cannot run/g)||[];
-          if(blocked.length){console.error(blocked.length+" sandbox errors in agent shells");process.exit(1)}'
+          if(blocked.length){console.error(blocked.length+" sandbox errors in agent shells");process.exit(1)}
+          const errored=r.cases.flatMap(c=>Object.values(c.arms).flat()).filter(x=>x.error);
+          if(errored.length){console.error(errored.length+" runs errored:\n"+errored.map(x=>x.error).join("\n"));process.exit(1)}'
       - if: always()
         uses: actions/upload-artifact@v7
         with:

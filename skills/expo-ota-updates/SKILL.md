@@ -4,7 +4,7 @@ description: Ship JavaScript fixes to Expo / React Native apps over the air with
 license: MIT
 compatibility: Node.js 18+ and git for scripts/ota-or-build.mjs. EAS CLI for the commands.
 metadata:
-  version: "0.1.8"
+  version: "0.1.9"
   rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
@@ -27,9 +27,13 @@ node <skill-dir>/scripts/ota-or-build.mjs --base v1.4.0 --head main
 ```
 
 It classifies every change since the base ref (the commit the current store build came from — ask
-for it if there are no tags): native folders, config plugins, `app.json` native keys, native
-dependencies (checked in `node_modules`), patches, icons/splash → **build**; JS, assets, `extra`,
-JS-only packages → **OTA**; dynamic `app.config.*`, lockfile-only changes, unknown packages →
+for it if there are no tags): native folders and native source files anywhere (`.swift`, `.kt`,
+`Podfile`, `CMakeLists.txt`…), config plugins, `app.json` native keys, a `version` bump under the
+`appVersion`/`nativeVersion` policy, native dependencies (found in `node_modules` like Node does, so
+hoisted monorepo packages count), patches that touch native code, every icon/splash image in the
+config (plugin options included) → **build**; JS, assets, `extra`, JS-only packages, docs → **OTA**;
+dynamic `app.config.*`, other patches, lockfile-only changes, unknown packages, an unparseable
+`app.json`, images when there's no `app.json` to read, and any file it doesn't recognise →
 **verify**. Exit codes: 0 OTA, 1 build, 3 unsure, 2 could not run.
 
 No repo to run it on? Reason the same way: a new or upgraded package with native code (most

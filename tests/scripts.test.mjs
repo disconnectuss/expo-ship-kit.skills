@@ -5,50 +5,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SCRIPTS = {
-  reviewGuard: "skills/app-store-review-guard/scripts/preflight.mjs",
-  releaseCheck: "skills/expo-release-preflight/scripts/release-check.mjs",
-  easConfig: "skills/eas-build-submit/scripts/check-eas-config.mjs",
-  buildLog: "skills/eas-build-submit/scripts/diagnose-build-log.mjs",
-  otaOrBuild: "skills/expo-ota-updates/scripts/ota-or-build.mjs",
-  deepLinks: "skills/expo-deep-links/scripts/check-links.mjs",
-};
-const FIXTURES = {
-  risky: "evals/audit-flags-risky-expo-project/files",
-  configTraps: "evals/release-preflight-finds-config-traps/files",
-  clean: "evals/audit-clean-expo-project/files",
-};
-
-const run = (script, args, { cwd, input } = {}) => {
-  const r = spawnSync(process.execPath, [path.join(repoRoot, SCRIPTS[script]), ...args], { cwd, input, encoding: "utf8" });
-  let json;
-  try {
-    json = JSON.parse(r.stdout);
-  } catch {}
-  return { status: r.status, stdout: r.stdout, json };
-};
-
-const git = (cwd, ...args) => {
-  const r = spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=test", ...args], { cwd, encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-};
-
-// A temp copy in its own git repo, so results don't depend on this repo's tags or dirty state.
-const gitCopy = (fixture) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expo-ship-kit-"));
-  if (fixture) fs.cpSync(path.join(repoRoot, FIXTURES[fixture]), dir, { recursive: true });
-  git(dir, "init", "-q", "-b", "main");
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "--allow-empty", "-m", "base");
-  return dir;
-};
-
-const rulesOf = (json, severity) => json.findings.filter((f) => f.severity === severity).map((f) => f.rule ?? f.area);
-const messagesOf = (json, severity) => json.findings.filter((f) => f.severity === severity).map((f) => f.message).join("\n");
+import { repoRoot, SCRIPTS, FIXTURES, run, git, gitCopy, rulesOf, messagesOf } from "./helpers.mjs";
+import "./ota-updates.test.mjs";
+import "./review-guard.test.mjs";
+import "./eas-build-submit.test.mjs";
+import "./release-preflight.test.mjs";
+import "./deep-links.test.mjs";
+import "./build-log.test.mjs";
 
 test("review guard flags the risky project's blockers", () => {
   const { status, json } = run("reviewGuard", ["--json"], { cwd: path.join(repoRoot, FIXTURES.risky) });
@@ -323,4 +286,45 @@ test("deep links: deployed file names, AASA paths and host redirects", () => {
   appJson([{ "/": "/p/*", exclude: true }, { "/": "/*" }]);
   ({ json } = run("deepLinks", args, { cwd: dir }));
   assert.match(messagesOf(json, "warning"), /No component matches \/p\/1/, "an earlier exclude wins");
+});
+
+test("deep links: what the domains really serve", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expo-ship-kit-"));
+  fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify({ expo: {
+    name: "t", scheme: "t",
+    ios: { bundleIdentifier: "com.t.app", associatedDomains: ["applinks:redirect.example", "applinks:missing.example", "applinks:down.example", "applinks:t.example"] },
+    android: { package: "com.t.app", intentFilters: [{ action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: "t.example" }], category: ["BROWSABLE", "DEFAULT"] }] },
+  } }));
+  const aasa = { applinks: { details: [{ appIDs: ["ABCDE12345.com.t.app"], components: [{ "/": "/*" }] }] }, padding: "x".repeat(130 * 1024) };
+  const assetlinks = [{ relation: ["delegate_permission/common.handle_all_urls"],
+    target: { namespace: "android_app", package_name: "com.t.app", sha256_cert_fingerprints: [Array(32).fill("AB").join(":")] } }];
+  const responsesFile = path.join(dir, "responses.json");
+  fs.writeFileSync(responsesFile, JSON.stringify({
+    "https://redirect.example/.well-known/apple-app-site-association": { status: 301, headers: { location: "https://www.redirect.example/.well-known/apple-app-site-association" } },
+    "https://missing.example/.well-known/apple-app-site-association": { status: 404 },
+    "https://t.example/.well-known/apple-app-site-association": { headers: { "content-type": "text/plain" }, body: JSON.stringify(aasa) },
+    "https://app-site-association.cdn-apple.com/a/v1/t.example": { headers: { "content-type": "application/json" }, body: JSON.stringify({ applinks: { details: [] } }) },
+    "https://t.example/.well-known/assetlinks.json": { headers: { "content-type": "text/plain" }, body: JSON.stringify(assetlinks) },
+  }));
+  const { status, json } = run("deepLinks", ["--json", "--team-id", "ABCDE12345"], {
+    cwd: dir, nodeArgs: ["--require", path.join(repoRoot, "tests/fake-fetch.cjs")], env: { FAKE_FETCH: responsesFile },
+  });
+  assert.equal(status, 1);
+  const errors = messagesOf(json, "error");
+  const warnings = messagesOf(json, "warning");
+  assert.match(errors, /Redirects \(301\) to https:\/\/www\.redirect\.example\//);
+  assert.match(errors, /HTTP 404\./);
+  assert.match(warnings, /Could not fetch \(ENOTFOUND\)/, "an unreachable domain is a warning, not a failure");
+  assert.match(errors, /Apple ignores files over 128 KB/);
+  assert.match(warnings, /Served as "text\/plain"/, "AASA content type is a warning");
+  assert.ok(json.findings.some((f) => f.severity === "error" && f.platform === "android" && /Served as "text\/plain"/.test(f.message)), "assetlinks content type is an error");
+  assert.match(warnings, /cached copy for t\.example doesn't list ABCDE12345\.com\.t\.app/);
+});
+
+test("every skill's version matches the plugin version", () => {
+  const { version } = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin/plugin.json"), "utf8"));
+  for (const skill of fs.readdirSync(path.join(repoRoot, "skills"))) {
+    const skillVersion = fs.readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8").match(/^\s*version:\s*"?([^"\s]+)"?/m)?.[1];
+    assert.equal(skillVersion, version, `${skill}/SKILL.md metadata.version`);
+  }
 });

@@ -4,7 +4,7 @@ description: Set up, run and debug EAS Build and EAS Submit for Expo / React Nat
 license: MIT
 compatibility: Node.js 18+ for the scripts. EAS CLI (`npm i -g eas-cli`) for the commands it suggests.
 metadata:
-  version: "0.1.8"
+  version: "0.1.9"
   rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
@@ -47,7 +47,8 @@ Script paths below are relative to this skill's folder (in a Claude Code plugin:
    node <skill-dir>/scripts/check-eas-config.mjs
    ```
    It checks build/submit profiles, `extends` chains, secrets in `env`, committed credential files,
-   rollout settings, old iOS images, and `.eas/workflows` references.
+   rollout settings, old iOS images, and `.eas/workflows` references. Store-build rules (no dev client,
+   no APK, no simulator) apply to the profile named `production`, with its `extends` chain resolved.
 2. For a new or messy setup, start from the annotated template in `references/eas-json.md` and adapt it.
    Explain each change briefly; don't silently rewrite someone's working profiles.
 3. Submission specifics (first submissions, API keys, service accounts, tracks, staged rollouts, common

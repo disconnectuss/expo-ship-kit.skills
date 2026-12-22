@@ -36,45 +36,75 @@ if (git("rev-parse", "--is-inside-work-tree")?.trim() !== "true") fail("Not a gi
 const head = opt("--head");
 let base = opt("--base");
 // Guessing origin/main or HEAD~1 could hide a native change that is already merged but not in the store build.
-base ??= git("describe", "--tags", "--abbrev=0")?.trim() || fail("No git tag found. Pass --base <commit or tag the current store build was made from>.");
-if (!git("rev-parse", "--verify", base)) fail(`Unknown base ref "${base}".`);
+if (!args.includes("--base")) base = git("describe", "--tags", "--abbrev=0")?.trim() || fail("No git tag found. Pass --base <commit or tag the current store build was made from>.");
+// A leading "-" would reach git as an option.
+const checkRef = (name, ref) => (ref && !ref.startsWith("-") && git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`)) || fail(`Unknown ${name} ref "${ref ?? ""}" (pass a commit, branch or tag).`);
+checkRef("--base", base);
+if (args.includes("--head")) checkRef("--head", head);
 
 // Paths are relative to the git root; map project-relative names. Git paths always use "/".
 const prefix = git("rev-parse", "--show-prefix").trim().replace(/\/$/, "");
 const P = (rel) => (prefix ? `${prefix}/${rel}` : rel).replace(/\\/g, "/");
 const strip = (p) => (prefix && p.startsWith(prefix + "/") ? p.slice(prefix.length + 1) : p);
 
-const diffArgs = head ? ["diff", "--name-only", base, head] : ["diff", "--name-only", base];
-const changed = (git(...diffArgs) ?? "").split("\n").filter(Boolean).map(strip);
-if (!head) {
-  const untracked = (git("ls-files", "--others", "--exclude-standard") ?? "").split("\n").filter(Boolean).map(strip);
-  changed.push(...untracked);
-}
+// -z: unquoted names (non-ASCII too); --no-renames: a file moved out of ios/ lists its old path as well.
+const names = (out) => (out ?? "").split("\0").filter(Boolean).map(strip);
+const changed = names(git("diff", "--name-only", "-z", "--no-renames", base, ...(head ? [head] : [])));
+if (!head) changed.push(...names(git("ls-files", "-z", "--others", "--exclude-standard")));
 
 const show = (ref, rel) => git("show", `${ref}:${P(rel)}`);
 const readAt = (ref, rel) => (ref ? show(ref, rel) : fs.existsSync(path.join(projectDir, rel)) ? fs.readFileSync(path.join(projectDir, rel), "utf8") : undefined);
-const json = (s) => {
-  try {
-    return s ? JSON.parse(s) : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 const native = []; // reasons a build is required
 const unsure = []; // reasons we can't be sure
 const ota = []; // things that are fine OTA
+const classified = new Set(); // changed files some rule accounted for; the rest go on the verify list
+
+// Expo and EAS read app.json and eas.json as JSON5, so allow comments and trailing commas outside strings.
+const parseJsonc = (text) => {
+  let out = "";
+  for (let i = 0, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (!(c === "," && /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/.test(text.slice(i + 1)))) {
+      if (c === '"') inString = true;
+      out += c;
+    }
+  }
+  return JSON.parse(out.replace(/^\uFEFF/, ""));
+};
+
+// undefined = file missing, null = unreadable (reported, so it isn't mistaken for "unchanged")
+const json = (s, label) => {
+  if (!s) return undefined;
+  try {
+    return parseJsonc(s);
+  } catch (e) {
+    unsure.push(`${label} couldn't be parsed (${e.message}) — compare it by hand.`);
+    return null;
+  }
+};
 
 // ---------- native folders & native-ish files ----------
 for (const f of changed) {
   if (/^(ios|android)\//.test(f)) native.push(`Native project file changed: ${f}`);
-  else if (/(^|\/)(Podfile|Podfile\.lock|.*\.podspec|build\.gradle|settings\.gradle|gradle\.properties|.*\.xcconfig|AndroidManifest\.xml|Info\.plist)$/.test(f))
+  else if (/(^|\/)(Podfile|Podfile\.lock|.*\.podspec|build\.gradle|settings\.gradle|gradle\.properties|.*\.xcconfig|AndroidManifest\.xml|Info\.plist|CMakeLists\.txt)$/.test(f))
     native.push(`Native build file changed: ${f}`);
-  else if (/^modules\/[^/]+\/(ios|android)\//.test(f) || /^modules\/[^/]+\/expo-module\.config\.json$/.test(f))
+  else if (/^modules\/[^/]+\/(ios|android)\//.test(f) || /(^|\/)expo-module\.config\.json$/.test(f))
     native.push(`Local Expo module native code changed: ${f}`);
+  else if (/\.(swift|mm?|h|hpp|c|cc|cpp|kt|kts|java|gradle)$/.test(f)) native.push(`Native source file changed: ${f}`);
   else if (/^patches\/.+\.patch$/.test(f)) unsure.push(`patch-package patch changed: ${f} (native if it patches ios/ or android/ files)`);
   else if (/^plugins\/|app\.plugin\.js$|withPlugin|config-plugin/i.test(f)) native.push(`Config plugin changed: ${f}`);
   else if (/^\.fingerprintignore$|^fingerprint\.config\.js$/.test(f)) unsure.push(`Fingerprint configuration changed: ${f}`);
+  else continue;
+  classified.add(f);
 }
 // patches: inspect content when possible
 for (const f of changed.filter((c) => /^patches\/.+\.patch$/.test(c))) {
@@ -87,18 +117,19 @@ for (const f of changed.filter((c) => /^patches\/.+\.patch$/.test(c))) {
 }
 
 // ---------- dependencies ----------
-const pkgBase = json(show(base, "package.json")) ?? {};
-const pkgHead = json(readAt(head, "package.json")) ?? {};
-const depsOf = (p) => ({ ...(p.dependencies ?? {}) });
+const pkgBase = json(show(base, "package.json"), `package.json at ${base}`);
+const pkgHead = json(readAt(head, "package.json"), "package.json");
+const depsOf = (p) => ({ ...(p?.dependencies ?? {}) });
 const db = depsOf(pkgBase);
 const dh = depsOf(pkgHead);
 const depChanges = [];
-for (const name of new Set([...Object.keys(db), ...Object.keys(dh)])) {
-  if (db[name] !== dh[name]) depChanges.push({ name, from: db[name], to: dh[name] });
-}
+if (pkgBase !== null && pkgHead !== null)
+  for (const name of new Set([...Object.keys(db), ...Object.keys(dh)])) if (db[name] !== dh[name]) depChanges.push({ name, from: db[name], to: dh[name] });
+// Look upward like Node's resolver, so packages hoisted to a monorepo root are found.
+const pkgDir = (name, d = projectDir) => fs.existsSync(path.join(d, "node_modules", name)) ? path.join(d, "node_modules", name) : path.dirname(d) === d ? undefined : pkgDir(name, path.dirname(d));
 const isNativePkg = (name) => {
-  const dir = path.join(projectDir, "node_modules", name);
-  if (!fs.existsSync(dir)) return undefined;
+  const dir = pkgDir(name);
+  if (!dir) return undefined;
   const has = (f) => fs.existsSync(path.join(dir, f));
   if (has("ios") || has("android") || has("expo-module.config.json") || has("app.plugin.js")) return true;
   try {
@@ -126,17 +157,17 @@ if (changed.some((f) => /^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lo
 // ---------- app config ----------
 const NATIVE_KEYS = ["name", "scheme", "plugins", "ios", "android", "icon", "splash", "orientation", "userInterfaceStyle", "notification",
   "runtimeVersion", "updates", "newArchEnabled", "jsEngine", "primaryColor", "backgroundColor", "locales", "experiments"];
-const appBase = json(show(base, "app.json"));
-const appHead = json(readAt(head, "app.json"));
+const appBase = json(show(base, "app.json"), `app.json at ${base}`);
+const appHead = json(readAt(head, "app.json"), "app.json");
 let runtimePolicy;
-if (appBase || appHead) {
+if ((appBase || appHead) && appBase !== null && appHead !== null) {
   const a = appBase?.expo ?? appBase ?? {};
   const b = appHead?.expo ?? appHead ?? {};
   runtimePolicy = b.runtimeVersion?.policy ?? (typeof b.runtimeVersion === "string" ? `custom "${b.runtimeVersion}"` : undefined);
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
     if (k === "version") {
-      if (runtimePolicy === "appVersion") native.push(`app.json version ${a.version} → ${b.version}: with the appVersion policy this is a new runtime, so existing builds won't receive the update`);
+      if (["appVersion", "nativeVersion"].includes(runtimePolicy)) native.push(`app.json version ${a.version} → ${b.version}: with the ${runtimePolicy} policy this is a new runtime, so existing builds won't receive the update`);
       else ota.push(`app.json version ${a.version} → ${b.version} (doesn't affect a ${runtimePolicy ?? "fingerprint"} runtime)`);
     } else if (NATIVE_KEYS.includes(k)) native.push(`app.json "${k}" changed — native configuration`);
     else if (k === "extra") ota.push('app.json "extra" changed (delivered with the update manifest)');
@@ -146,20 +177,38 @@ if (appBase || appHead) {
 if (changed.some((f) => /^app\.config\.(js|ts|mjs|cjs)$/.test(f)))
   unsure.push("app.config.* changed — dynamic config can affect native settings; verify with fingerprint.");
 
-// assets referenced by native config
+// Read by the dependency and app config checks above.
+for (const f of changed) if (/^(package|app)\.json$|^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$|^app\.config\.(js|ts|mjs|cjs)$/.test(f)) classified.add(f);
+
+// Images baked into the binary: every icon/image path anywhere in the config (plugin options included), except web.
 const nativeAssetRefs = new Set();
-const cfg = appHead?.expo ?? appHead ?? {};
-for (const v of [cfg.icon, cfg.ios?.icon, cfg.splash?.image, cfg.android?.adaptiveIcon?.foregroundImage, cfg.android?.adaptiveIcon?.monochromeImage, cfg.notification?.icon])
-  if (typeof v === "string") nativeAssetRefs.add(path.posix.normalize(v));
-for (const p of cfg.plugins ?? []) if (Array.isArray(p) && p[1]?.image) nativeAssetRefs.add(path.posix.normalize(p[1].image));
-for (const f of changed) if (nativeAssetRefs.has(path.posix.normalize(f)) || nativeAssetRefs.has(path.posix.normalize("./" + f))) native.push(`Native asset changed: ${f} (icon/splash are baked into the binary)`);
+const collectImages = (node, top = true) => {
+  for (const [k, v] of Object.entries(node ?? {})) {
+    if (top && k === "web") continue;
+    if (typeof v === "string" && /^(icon|image|foregroundImage|backgroundImage|monochromeImage)$/.test(k)) nativeAssetRefs.add(path.posix.normalize(v.replace(/\\/g, "/")));
+    else if (v && typeof v === "object") collectImages(v, false);
+  }
+};
+collectImages(appHead?.expo ?? appHead);
+for (const f of changed.filter((c) => nativeAssetRefs.has(c) && !classified.has(c))) {
+  native.push(`Native asset changed: ${f} (icon/splash are baked into the binary)`);
+  classified.add(f);
+}
+const IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
+const unknownImages = appHead ? [] : changed.filter((f) => IMAGE.test(f) && !classified.has(f));
+if (unknownImages.length) unsure.push(`${unknownImages.length} image file(s) changed and app.json can't be read statically, so icon/splash images can't be told apart: ${unknownImages.join(", ")}`);
+unknownImages.forEach((f) => classified.add(f));
 
 // JS / assets
-const jsFiles = changed.filter((f) => /\.(tsx?|jsx?|json|css)$/.test(f) && !/^(package|app|eas|tsconfig)\.json$/.test(f) && !/^(ios|android)\//.test(f));
-const assetFiles = changed.filter((f) => /\.(png|jpe?g|webp|gif|svg|ttf|otf|mp3|mp4|lottie)$/.test(f) && !nativeAssetRefs.has(path.posix.normalize(f)));
+const jsFiles = changed.filter((f) => /\.([cm]?[jt]sx?|json|css)$/.test(f) && !classified.has(f) && f !== "eas.json");
+const assetFiles = changed.filter((f) => /\.(png|jpe?g|webp|gif|svg|ttf|otf|mp3|mp4|lottie)$/i.test(f) && !classified.has(f));
+const offApp = changed.filter((f) => /\.(md|mdx|txt)$|(^|\/)(LICENSE|\.gitignore|\.gitattributes|\.editorconfig|\.prettierrc[^/]*|\.eslintrc[^/]*|\.prettierignore|\.eslintignore)$|^\.(github|vscode|husky)\//i.test(f) && !classified.has(f));
 if (jsFiles.length) ota.push(`${jsFiles.length} JS/TS file(s) changed`);
 if (assetFiles.length) ota.push(`${assetFiles.length} asset file(s) changed (shipped with the update)`);
+if (offApp.length) ota.push(`${offApp.length} file(s) that don't ship in the app (docs, CI, editor config)`);
 if (changed.includes("eas.json")) unsure.push("eas.json changed — doesn't affect the runtime, but channel/environment changes only apply to new builds");
+for (const f of [...jsFiles, ...assetFiles, ...offApp, "eas.json"]) classified.add(f);
+for (const f of changed.filter((c) => !classified.has(c))) unsure.push(`${f} — not recognised; check whether it's native code`);
 
 // ---------- verdict ----------
 const verdict = native.length ? "build" : unsure.length ? "unsure" : changed.length ? "ota" : "nothing";

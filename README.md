@@ -58,10 +58,38 @@ node skills/expo-deep-links/scripts/check-links.mjs --team-id ABCDE12345 --sha25
 
 Run them from your Expo project root (or pass `--project <dir>`).
 
-### In CI: deep link files
+### In CI: release check
 
 The scripts have no dependencies and exit with 1 on errors, so they work as a CI step. This GitHub
-Actions job checks the deep link config and the files in `public/.well-known/` before they're deployed:
+Actions job runs the release check on every pull request to `main`, so a blocker fails the PR instead
+of the store build:
+
+```yaml
+# .github/workflows/release-check.yml
+name: release-check
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags, so a version that was already released is flagged
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install # app.config.* is resolved with the project's own expo package
+      - run: curl -fsSL -o "$RUNNER_TEMP/release-check.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.9/skills/expo-release-preflight/scripts/release-check.mjs
+      - run: node "$RUNNER_TEMP/release-check.mjs" --profile production
+```
+
+Add `--run-expo-checks` to also run expo-doctor and `npx expo install --check` (needs network).
+
+### In CI: deep link files
+
+This job checks the deep link config and the files in `public/.well-known/` before they're deployed:
 
 ```yaml
 # .github/workflows/deep-links.yml
@@ -78,7 +106,7 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.8/skills/expo-deep-links/scripts/check-links.mjs
+      - run: curl -fsSL -o "$RUNNER_TEMP/check-links.mjs" https://raw.githubusercontent.com/disconnectuss/expo-ship-kit.skills/v0.1.9/skills/expo-deep-links/scripts/check-links.mjs
       - run: >
           node "$RUNNER_TEMP/check-links.mjs" --offline
           --aasa public/.well-known/apple-app-site-association
@@ -87,17 +115,18 @@ jobs:
 ```
 
 `PLAY_APP_SIGNING_SHA256` is a repository variable (not a secret: the fingerprint is public in
-assetlinks.json) holding the App signing key SHA-256 from the Play Console. After a deploy, run the
+assetlinks.json) holding the App signing key SHA-256 from the Play Console. If it isn't set, the
+script exits with 2 instead of skipping the check. After a deploy, run the
 same script without `--offline`, `--aasa` and `--assetlinks` to check what the domain really serves;
 Apple's CDN can lag up to a day behind, and that shows as a warning, not a failure.
 
 ## Freshness
 
-Store rules and EAS behaviour change several times a year. Everything here was checked on
+Store rules and EAS behaviour change several times a year. Everything here was first checked on
 **29 Oct 2026** against Apple's App Review Guidelines (16 Oct 2026) and upcoming requirements, Google
-Play Console Help, Expo SDK 58 and the EAS docs. The store rules, the latest Expo SDK, EAS CLI's `env`
-commands and EAS build images were re-checked on **22 Nov 2026**, and every Expo / EAS reference on
-**23 Nov 2026**. Each `SKILL.md` carries `metadata.rules-checked-on`.
+Play Console Help, Expo SDK 58 and the EAS docs. The four store and EAS skills were last re-checked on
+**20 Dec 2026**, and expo-deep-links on **15 Dec 2026**. Each `SKILL.md` carries
+`metadata.rules-checked-on`, and the tests fail when one is more than 120 days old.
 PRs that update a rule should cite the official source and bump that date.
 
 ## Tests

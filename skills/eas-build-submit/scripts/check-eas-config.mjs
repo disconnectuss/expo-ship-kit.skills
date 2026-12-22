@@ -24,10 +24,44 @@ const err = (...a) => add("error", ...a);
 const warn = (...a) => add("warning", ...a);
 const info = (...a) => add("info", ...a);
 
+// Same constants and imageTooOld() as app-store-review-guard/preflight.mjs; keep the two in sync.
+const MIN_XCODE = 26;
+const MIN_XCODE_SINCE = "2026-04-28";
+const FIRST_SDK_ON_MIN_XCODE = 54; // EAS `sdk-<N>` aliases: sdk-53 and older build with Xcode 16 or earlier
+const imageTooOld = (img) => {
+  const xcode = String(img).match(/xcode-(\d+)/i);
+  const sdk = String(img).match(/^sdk-(\d+)$/i);
+  return xcode ? Number(xcode[1]) < MIN_XCODE : sdk ? Number(sdk[1]) < FIRST_SDK_ON_MIN_XCODE : false;
+};
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// Expo and EAS read app.json and eas.json as JSON5, so allow comments and trailing commas outside strings.
+const parseJsonc = (text) => {
+  let out = "";
+  for (let i = 0, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (!(c === "," && /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/.test(text.slice(i + 1)))) {
+      if (c === '"') inString = true;
+      out += c;
+    }
+  }
+  return JSON.parse(out.replace(/^\uFEFF/, ""));
+};
+
 const easPath = path.join(projectDir, "eas.json");
 let eas;
 try {
-  eas = JSON.parse(fs.readFileSync(easPath, "utf8"));
+  eas = parseJsonc(fs.readFileSync(easPath, "utf8"));
+  if (!isObject(eas)) throw new Error("the top level must be an object");
 } catch (e) {
   const msg = fs.existsSync(easPath) ? `eas.json is not valid JSON: ${e.message}` : "No eas.json. Run `eas build:configure`.";
   if (asJson) console.log(JSON.stringify({ error: msg }));
@@ -37,13 +71,25 @@ try {
 
 const isGit = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: projectDir }).status === 0;
 const tracked = (rel) => isGit && spawnSync("git", ["ls-files", "--error-unmatch", rel], { cwd: projectDir }).status === 0;
-const ignored = (rel) => isGit && spawnSync("git", ["check-ignore", "-q", rel], { cwd: projectDir }).status === 0;
+// check-ignore exits 0 = ignored, 1 = not ignored, 128 = can't tell (e.g. the path is outside the repo).
+const notIgnored = (rel) => !isGit || spawnSync("git", ["check-ignore", "-q", rel], { cwd: projectDir }).status === 1;
+// Only the profile named "production" counts, as in preflight.mjs ("preprod" is not a store build).
+const isProduction = (name) => name === "production";
 
 const KNOWN_BUILD_KEYS = new Set(["extends", "distribution", "channel", "environment", "developmentClient", "autoIncrement", "env", "resourceClass",
   "withoutCredentials", "buildArtifactPaths", "node", "pnpm", "yarn", "bun", "corepack", "cache", "credentialsSource", "ios", "android",
   "releaseChannel", "prebuildCommand", "config", "image", "autoSubmit", "permissions"]);
 const builds = eas.build ?? {};
 const submits = eas.submit ?? {};
+// Profiles inherit with "extends": top-level keys plus ios/android/env merge shallowly, the child wins.
+const resolveProfile = (name, seen = new Set()) => {
+  const p = builds[name];
+  if (!p?.extends || seen.has(name)) return p;
+  seen.add(name);
+  const base = resolveProfile(p.extends, seen);
+  if (!isObject(base)) return p;
+  return { ...base, ...p, ios: { ...base.ios, ...p.ios }, android: { ...base.android, ...p.android }, env: { ...base.env, ...p.env } };
+};
 
 // ---------- cli ----------
 if (!eas.cli?.version) info("cli", "No cli.version constraint.", 'Pin a minimum, e.g. "cli": { "version": ">= 24.9.0" }, so teammates and CI use an EAS CLI that has the commands this kit suggests.');
@@ -53,6 +99,10 @@ if (!eas.cli?.appVersionSource) warn("cli", "No cli.appVersionSource.", 'Set "re
 if (!Object.keys(builds).length) err("build", "No build profiles.", "Add at least development, preview and production.");
 for (const [name, p] of Object.entries(builds)) {
   const where = `build.${name}`;
+  if (!isObject(p)) {
+    err(where, "Profile isn't an object.", "Each profile must be an object of settings, e.g. {} to use the defaults.");
+    continue;
+  }
   for (const k of Object.keys(p)) if (!KNOWN_BUILD_KEYS.has(k)) warn(where, `Unknown key "${k}".`, "Check spelling against the eas.json reference; unknown keys are rejected or ignored.");
   if (p.extends && !builds[p.extends]) err(where, `extends "${p.extends}", which doesn't exist.`);
   if (p.releaseChannel) err(where, "Uses releaseChannel (classic updates, removed).", 'Use "channel" with EAS Update.');
@@ -62,21 +112,25 @@ for (const [name, p] of Object.entries(builds)) {
   if (p.environment && !["development", "preview", "production"].includes(p.environment))
     info(where, `Custom environment "${p.environment}".`, "Custom environments need a plan that supports them and at least one variable linked to it.");
   if (p.env) {
-    const secretish = Object.keys(p.env).filter((k) => /SECRET|TOKEN|PASSWORD|PRIVATE|API_KEY/i.test(k));
+    // EXPO_PUBLIC_* values are inlined into the app bundle, so they are public by design.
+    const secretish = Object.keys(p.env).filter((k) => !k.startsWith("EXPO_PUBLIC_") && /SECRET|TOKEN|PASSWORD|PRIVATE|API_KEY/i.test(k));
     if (secretish.length)
       err(where, `env contains secret-looking keys (${secretish.join(", ")}). eas.json is committed and env values here are plain text.`,
         "Move them to EAS environment variables: `eas env:set --environment production --visibility secret`.");
   }
-  if (p.ios?.simulator && p.distribution !== "internal" && name === "production") err(where, "Production builds a simulator binary.", "Remove ios.simulator from production.");
-  if (/prod/i.test(name) && p.android?.buildType === "apk") err(where, "Production profile builds an APK.", "Google Play needs an .aab (default buildType app-bundle).");
-  if (/prod/i.test(name) && p.developmentClient) err(where, "Production profile is a development client.");
-  if (/prod/i.test(name) && !p.environment && p.distribution === "internal")
-    warn(where, 'No "environment" set and distribution is internal, so EAS loads the "preview" environment.', 'Add "environment": "production" if this build should use production variables.');
-  const img = p.ios?.image;
-  if (img && (/xcode-1\d\b|xcode-1\d\./.test(img) || /^sdk-(4\d|5[0-3])$/.test(img)))
-    err(where, `ios.image "${img}" builds with Xcode < 26, which App Store Connect rejects since 2026-04-28.`, "Remove ios.image to use the auto image for your Expo SDK.");
+  if (isProduction(name)) {
+    const r = resolveProfile(name);
+    if (r.ios?.simulator && r.distribution !== "internal") err(where, "Production builds a simulator binary.", "Remove ios.simulator from production.");
+    if (r.android?.buildType === "apk") err(where, "Production profile builds an APK.", "Google Play needs an .aab (default buildType app-bundle).");
+    if (r.developmentClient) err(where, "Production profile is a development client.");
+    if (!r.environment && r.distribution === "internal")
+      warn(where, 'No "environment" set and distribution is internal, so EAS loads the "preview" environment.', 'Add "environment": "production" if this build should use production variables.');
+  }
+  const img = p.ios?.image; // checked on every profile, so an inherited image is reported on its base
+  if (img && imageTooOld(img))
+    err(where, `ios.image "${img}" builds with Xcode < ${MIN_XCODE}, which App Store Connect rejects since ${MIN_XCODE_SINCE}.`, "Remove ios.image to use the auto image for your Expo SDK.");
 }
-if (builds.production && builds.production.autoIncrement === undefined && eas.cli?.appVersionSource === "remote")
+if (isObject(builds.production) && resolveProfile("production").autoIncrement === undefined && eas.cli?.appVersionSource === "remote")
   info("build.production", "Remote versioning without autoIncrement.", 'Add "autoIncrement": true.');
 
 // ---------- submit profiles ----------
@@ -88,7 +142,7 @@ const fileCheck = (where, key, rel) => {
     return;
   }
   if (tracked(rel)) err(where, `${rel} (${key}) is committed to git. It's a private credential.`, "Remove it from git history, rotate the key, and store it with `eas credentials` (or a secret file env var in CI).");
-  else if (!ignored(rel)) warn(where, `${rel} isn't gitignored.`, "Add it to .gitignore so it never gets committed.");
+  else if (notIgnored(rel)) warn(where, `${rel} isn't gitignored.`, "Add it to .gitignore so it never gets committed.");
 };
 
 if (!Object.keys(submits).length) {
@@ -96,6 +150,10 @@ if (!Object.keys(submits).length) {
 }
 for (const [name, p] of Object.entries(submits)) {
   const where = `submit.${name}`;
+  if (!isObject(p)) {
+    err(where, "Profile isn't an object.");
+    continue;
+  }
   if (p.extends && !submits[p.extends]) err(where, `extends "${p.extends}", which doesn't exist.`);
   const i = p.ios;
   if (i) {
@@ -122,7 +180,7 @@ for (const [name, p] of Object.entries(submits)) {
   }
 }
 for (const name of Object.keys(builds)) {
-  if (/prod/i.test(name) && !submits[name] && Object.keys(submits).length)
+  if (isProduction(name) && !submits[name] && Object.keys(submits).length)
     info(`build.${name}`, `No submit profile named "${name}".`, `--auto-submit uses the submit profile with the same name; add submit.${name} or use --auto-submit-with-profile.`);
 }
 

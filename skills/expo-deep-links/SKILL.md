@@ -4,7 +4,7 @@ description: Set up and debug deep links in Expo / React Native apps — iOS Uni
 license: MIT
 compatibility: Node.js 18+ for scripts/check-links.mjs (network access to fetch the hosted files). adb / a device for the test commands.
 metadata:
-  version: "0.1.8"
+  version: "0.1.9"
   rules-checked-on: "2026-12-15"
   part-of: expo-ship-kit
 ---

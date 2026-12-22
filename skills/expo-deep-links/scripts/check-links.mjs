@@ -17,6 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
 
 const AASA_MAX_BYTES = 128 * 1024; // Apple: uncompressed, iOS 9.3.1+
 const FETCH_TIMEOUT_MS = 10_000;
@@ -42,11 +43,40 @@ const err = (...a) => add("error", ...a);
 const warn = (...a) => add("warning", ...a);
 const info = (...a) => add("info", ...a);
 
-const readJson = (p) => {
+// Expo and EAS read app.json and eas.json as JSON5, so allow comments and trailing commas outside strings.
+const parseJsonc = (text) => {
+  let out = "";
+  for (let i = 0, inString = false; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (!(c === "," && /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/.test(text.slice(i + 1)))) {
+      if (c === '"') inString = true;
+      out += c;
+    }
+  }
+  return JSON.parse(out.replace(/^\uFEFF/, ""));
+};
+
+// Missing → undefined; present but not valid JSON → onInvalid().
+const readJson = (p, onInvalid = () => undefined) => {
+  let text;
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8"));
+    text = fs.readFileSync(p, "utf8");
   } catch {
     return undefined;
+  }
+  try {
+    return parseJsonc(text);
+  } catch {
+    return onInvalid();
   }
 };
 
@@ -56,14 +86,23 @@ function fail(msg) {
   process.exit(2);
 }
 
+// An unset CI variable (`--sha256 ${{ vars.X }}`) must not silently skip the fingerprint or Team ID check.
+const emptyValue = (name) => args.some((a, i) => a === name && (!args[i + 1] || args[i + 1].startsWith("--")));
+if (emptyValue("--sha256")) fail("--sha256 was given an empty fingerprint (an unset CI variable?). Pass the Play app signing SHA-256, or drop --sha256.");
+if (emptyValue("--team-id")) fail("--team-id was given an empty value (an unset CI variable?). Pass the Apple Team ID, or drop --team-id.");
+
+// Resolve like Node does, so a monorepo's hoisted node_modules counts.
+const expoInstalled = () =>
+  (createRequire(path.join(projectDir, "package.json")).resolve.paths("expo") ?? []).some((dir) => fs.existsSync(path.join(dir, "expo", "package.json")));
+
 function loadConfig() {
   const explicit = opt("--config");
   if (explicit) {
-    const j = readJson(path.resolve(explicit)) ?? fail(`Could not read --config ${explicit}`);
+    const j = readJson(path.resolve(explicit), () => fail(`--config ${explicit} is not valid JSON`)) ?? fail(`Could not read --config ${explicit}`);
     return { config: j.expo ?? j.exp ?? j, source: explicit };
   }
   // Prefer the resolved config (handles app.config.js/ts).
-  if (fs.existsSync(path.join(projectDir, "node_modules", "expo"))) {
+  if (expoInstalled()) {
     try {
       const out = execSync("npx --no-install expo config --json", { cwd: projectDir, stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 }).toString();
       const j = JSON.parse(out);
@@ -72,7 +111,7 @@ function loadConfig() {
       /* fall through */
     }
   }
-  const appJson = readJson(path.join(projectDir, "app.json"));
+  const appJson = readJson(path.join(projectDir, "app.json"), () => fail("app.json is not valid JSON."));
   if (appJson) return { config: appJson.expo ?? appJson, source: "app.json" };
   if (["app.config.ts", "app.config.js"].some((f) => fs.existsSync(path.join(projectDir, f))))
     fail("Found app.config.* but could not resolve it. Run `npm install` first, or pass --config with the output of `npx expo config --json`.");
@@ -84,8 +123,8 @@ const ios = config.ios ?? {};
 const android = config.android ?? {};
 const pkg = readJson(path.join(projectDir, "package.json")) ?? {};
 const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-const eas = readJson(path.join(projectDir, "eas.json")) ?? {};
-const teamId = opt("--team-id") ?? Object.values(eas.submit ?? {}).map((p) => p.ios?.appleTeamId).find(Boolean);
+const readEas = () => readJson(path.join(projectDir, "eas.json"), () => void warn("ios", "eas.json", "Not valid JSON, so the Team ID couldn't be read from it.", "Fix eas.json, or pass --team-id.")) ?? {};
+const teamId = opt("--team-id") ?? Object.values(readEas().submit ?? {}).map((p) => p.ios?.appleTeamId).find(Boolean);
 
 // ---------- app config: iOS ----------
 const iosHosts = [];
@@ -154,7 +193,7 @@ if (dynamicLinks.length || pageLinkHosts.length)
 const vercel = readJson(path.join(projectDir, "vercel.json")) ?? {};
 for (const [i, r] of (vercel.redirects ?? []).entries()) {
   const host = (r.has ?? []).find((h) => h.type === "host")?.value;
-  const catchAll = /^\/(\(\.\*\)|:\w+\*|\.well-known)/.test(r.source ?? "");
+  const catchAll = /^\/(\(\.\*\)|:\w+([*+]|\(\.\*\))|\.well-known)/.test(r.source ?? "");
   if (host && catchAll && [...iosHosts, ...androidHosts].includes(host))
     err("both", `vercel.json redirects[${i}]`, `Redirects ${host} to ${r.destination}, including /.well-known/. Neither Apple nor Android follows redirects for the association files.`,
       `Exclude /.well-known/ from the redirect (e.g. "source": "/((?!\\\\.well-known).*)"), or declare the host the redirect lands on in the app.`);
@@ -198,16 +237,21 @@ function checkDeployedName(file, expected, platform) {
     err(platform, file, `Deployed as /.well-known/${path.basename(file)}, but devices only fetch /.well-known/${expected}.`, `Rename it to ${expected}${expected.includes(".") ? "" : " (no extension), and serve it as application/json"}.`);
 }
 
+const appIdsOf = (d) => [].concat(d?.appIDs ?? d?.appID ?? []);
+
 // AASA components match in order and the first match wins; "*" and "?" are wildcards.
 function aasaCovers(entry, urlPath) {
   const rules = entry.components ??
     (entry.paths ?? []).map((p) => (p.startsWith("NOT ") ? { "/": p.slice(4), exclude: true } : { "/": p }));
   const toRegex = (pattern) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
-  const rule = rules.find((c) => c["/"] === undefined || toRegex(c["/"]).test(urlPath));
+  // The sample URL has no query or fragment, so rules that require one can't match it.
+  const rule = rules.find((c) => c["?"] === undefined && c["#"] === undefined && (c["/"] === undefined || toRegex(c["/"]).test(urlPath)));
   return Boolean(rule) && !rule.exclude;
 }
 
-async function checkAasa(host) {
+// hosts: one fetched host, or every host when checking one local file.
+async function checkAasa(hosts) {
+  const host = hosts[0];
   const where = aasaFile ?? `https://${host}/.well-known/apple-app-site-association`;
   const r = await load(`https://${host}/.well-known/apple-app-site-association`, aasaFile);
   const aasa = checkResponse(r, "ios", where, { contentTypeSeverity: "warning" });
@@ -217,28 +261,30 @@ async function checkAasa(host) {
   if (!Array.isArray(details) || !details.length) return void err("ios", where, "No applinks.details.", "See references/setup.md for the file format.");
   const bundle = ios.bundleIdentifier;
   const want = teamId && bundle ? `${teamId}.${bundle}` : undefined;
-  const ids = details.flatMap((d) => d.appIDs ?? (d.appID ? [d.appID] : []));
+  for (const d of details.filter((d) => typeof d.appIDs === "string"))
+    warn("ios", where, `appIDs is a string ("${d.appIDs}"); Apple expects an array.`, `Use "appIDs": ["${d.appIDs}"].`);
+  const ids = details.flatMap(appIdsOf);
   const listsApp = (id) => (want ? id === want : id?.endsWith(`.${bundle}`));
-  const exact = details.find((d) => (d.appIDs ?? [d.appID]).some(listsApp));
+  const exact = details.find((d) => appIdsOf(d).some(listsApp));
   // With only the Team ID wrong, keep checking the bundle's entry so its other problems show up too.
-  const match = exact ?? details.find((d) => (d.appIDs ?? [d.appID]).some((id) => id?.endsWith(`.${bundle}`)));
+  const match = exact ?? details.find((d) => appIdsOf(d).some((id) => id?.endsWith(`.${bundle}`)));
   if (!exact) err("ios", where, `No entry for ${want ?? `<TeamID>.${bundle}`} (file lists: ${ids.join(", ") || "none"}).`, "Add it to appIDs; the Team ID is in the Apple Developer account → Membership details.");
   if (!match) return;
-  if (!want) info("ios", where, `Found ${(match.appIDs ?? [match.appID]).find((id) => id.endsWith(`.${bundle}`))}; pass --team-id to confirm the Team ID prefix.`);
+  if (!want) info("ios", where, `Found ${appIdsOf(match).find((id) => id.endsWith(`.${bundle}`))}; pass --team-id to confirm the Team ID prefix.`);
   if (!(match.components?.length || match.paths?.length)) err("ios", where, "The app's entry has no components (or paths), so no URL opens the app.", 'Add e.g. "components": [{ "/": "/*" }].');
-  else for (const { sample, label } of linkPaths.filter((p) => p.host === host && !aasaCovers(match, p.sample)))
+  else for (const { sample, label } of new Map(linkPaths.filter((p) => hosts.includes(p.host) && !aasaCovers(match, p.sample)).map((p) => [p.label, p])).values())
     warn("ios", where, `No component matches ${sample} (${label} in android.intentFilters), so those links open the app on Android but Safari on iOS.`, `Add a component like { "/": "${sample.replace(/[^/]*$/, "*")}" }.`);
 
   if (r.fromFile || offline || !exact) return;
   // Since iOS 14 devices fetch the file from Apple's CDN, not from your server.
   const cdn = await load(`https://app-site-association.cdn-apple.com/a/v1/${host}`);
-  const appId = (match.appIDs ?? [match.appID]).find((id) => id.endsWith(`.${bundle}`));
+  const appId = appIdsOf(match).find((id) => id.endsWith(`.${bundle}`));
   if (cdn.failed) warn("ios", "Apple CDN", `Could not fetch Apple's cached copy for ${host} (${cdn.failed}).`);
   else if (cdn.status !== 200) warn("ios", "Apple CDN", `Apple's CDN has no copy for ${host} (HTTP ${cdn.status}).`, "Its crawler must reach the file from any IP without a redirect or bot challenge. It re-checks within about a day.");
   else if (!cdn.body.includes(appId)) warn("ios", "Apple CDN", `Apple's cached copy for ${host} doesn't list ${appId} yet; devices still see the old file.`, "Wait for the CDN to refresh (up to about a day). For testing, use applinks:host?mode=developer on a development build.");
 }
 
-async function checkAssetlinks(host) {
+async function checkAssetlinks([host]) {
   const where = assetlinksFile ?? `https://${host}/.well-known/assetlinks.json`;
   const statements = checkResponse(await load(`https://${host}/.well-known/assetlinks.json`, assetlinksFile), "android", where, { contentTypeSeverity: "error" });
   if (!statements) return;
@@ -265,8 +311,10 @@ const hostsOf = (list) => [...new Set(list)].filter((h) => {
 });
 checkDeployedName(aasaFile, "apple-app-site-association", "ios");
 checkDeployedName(assetlinksFile, "assetlinks.json", "android");
-if (!offline || aasaFile) for (const host of hostsOf(iosHosts)) await checkAasa(host);
-if (!offline || assetlinksFile) for (const host of hostsOf(androidHosts)) await checkAssetlinks(host);
+// A local file has the same contents for every host, so it's checked once against all of them.
+const batches = (hosts, file) => (file ? (hosts.length ? [hosts] : []) : offline ? [] : hosts.map((h) => [h]));
+for (const hosts of batches(hostsOf(iosHosts), aasaFile)) await checkAasa(hosts);
+for (const hosts of batches(hostsOf(androidHosts), assetlinksFile)) await checkAssetlinks(hosts);
 
 // ---------- output ----------
 const order = { error: 0, warning: 1, info: 2 };

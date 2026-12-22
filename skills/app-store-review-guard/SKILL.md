@@ -4,7 +4,7 @@ description: Pre-submission review audit for Expo / React Native apps going to t
 license: MIT
 compatibility: Node.js 18+ for scripts/preflight.mjs. Works best inside the Expo project root.
 metadata:
-  version: "0.1.8"
+  version: "0.1.9"
   rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
@@ -54,8 +54,9 @@ node <skill-dir>/scripts/preflight.mjs --json     # machine-readable
 node <skill-dir>/scripts/preflight.mjs --config path/to/resolved-config.json
 ```
 
-The script resolves the config with `npx expo config --json` when it can (this handles
-`app.config.ts`), and falls back to `app.json`. It reads `package.json`, `eas.json`, the app icon, and
+The script resolves the config with `npx expo config --json` when expo is installed (this handles
+`app.config.ts`), and reads `app.json` directly otherwise. If an `app.config.*` exists but can't be
+resolved, it stops with exit code 2 instead of auditing a stale `app.json`. It reads `package.json`, `eas.json`, the app icon, and
 does a light scan of source files. It exits with code 1 when it finds blocking errors, so it can run
 in CI before `eas submit`.
 

@@ -4,7 +4,7 @@ description: Release-readiness check for Expo / React Native apps before cutting
 license: MIT
 compatibility: Node.js 18+ and git for scripts/release-check.mjs. Run inside the Expo project root.
 metadata:
-  version: "0.1.8"
+  version: "0.1.9"
   rules-checked-on: "2026-12-20"
   part-of: expo-ship-kit
 ---
@@ -43,7 +43,8 @@ never bumps the user-facing `version`, so "shipped as 1.0.0 again" is a common s
 
 Read the findings with judgement. A localhost URL inside a `__DEV__` branch is fine; a committed
 `android/` folder is fine for a bare project that edits native code on purpose. Say so instead of
-repeating the warning.
+repeating the warning. The source scan skips code that doesn't ship in the app (tests, `e2e/`,
+`scripts/`, `server/`, `supabase/`) and also scans app config `extra`, which ships in the manifest.
 
 ### 2. Cover what a script can't see
 
@@ -107,7 +108,8 @@ user relies on OTA hotfixes).
 - **Gitignored files** referenced from app config (a `google-services.json`, an icon) don't get
   uploaded, and the build fails with a missing-file error. Use a file environment variable
   (`eas env:set --name GOOGLE_SERVICES_JSON --type file --visibility secret --environment production`;
-  `env:create` is deprecated since EAS CLI 21) and resolve the path in `app.config.js`.
+  `env:create` is deprecated since EAS CLI 21) and resolve the path in `app.config.js`. If the project
+  has a `.easignore`, EAS uploads based on it instead of `.gitignore`, and the script checks that file.
 - **Versions**: with `cli.appVersionSource: "remote"` (recommended), EAS owns `buildNumber` /
   `versionCode` and `autoIncrement` bumps them; the user-facing `version` is still yours to bump in app
   config for every store release. `nativeVersion` runtime policy doesn't work with remote versioning.

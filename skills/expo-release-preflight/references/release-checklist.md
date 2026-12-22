@@ -28,7 +28,8 @@ Expo SDK 58. Skip sections that don't apply.
 - Build profile sets `"environment": "production"` (or the intended environment).
 - Every `EXPO_PUBLIC_*` the app reads exists in that EAS environment:
   `eas env:list --environment production`. Missing ones are `undefined` at runtime, not a build error.
-- No secrets in `EXPO_PUBLIC_*` or in source. Server keys stay on a server.
+- No secrets in `EXPO_PUBLIC_*`, in source or in app config `extra` (it ships inside the app
+  manifest). Server keys stay on a server.
 - Non-public variables used by `app.config.js` (e.g. `APP_VARIANT`) are set for the profile.
 - File secrets (`GOOGLE_SERVICES_JSON`, `GoogleService-Info.plist`) are EAS file variables with
   *secret* visibility, and `app.config.js` reads their path from `process.env`.
@@ -49,7 +50,7 @@ Expo SDK 58. Skip sections that don't apply.
 - Changelog / "What's New" text written (Apple 2.3.12 requires significant changes to be listed).
 
 ## 4. Native config (CNG)
-- If `ios/` and `android/` are gitignored, EAS runs prebuild from app config. Good.
+- If `ios/` and `android/` are gitignored (or in `.easignore`), EAS runs prebuild from app config. Good.
 - If they're committed, EAS uses them as-is: app.json changes to icons, splash, permissions, plugins,
   bundle IDs and versions are not applied. Regenerate (`npx expo prebuild --clean`) or edit natively.
 - Config plugins added since the last build: run `npx expo prebuild --clean` locally once to make sure
@@ -60,7 +61,8 @@ Expo SDK 58. Skip sections that don't apply.
   plus a monochrome layer for themed icons.
 - Splash configured via the `expo-splash-screen` plugin; dark-mode variant if the app supports dark mode.
 - Notification icon (Android) is white-on-transparent, or it renders as a grey square.
-- Every referenced file exists and isn't gitignored.
+- Every referenced file exists and isn't gitignored (or, if the project has a `.easignore`, isn't
+  excluded by it: EAS then uploads based on `.easignore` instead of `.gitignore`).
 
 ## 6. Testing on a release build
 Run on a release build, not a dev client — release-only failures are common:

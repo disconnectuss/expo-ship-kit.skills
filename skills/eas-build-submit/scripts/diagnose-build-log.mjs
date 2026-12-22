@@ -18,19 +18,20 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
 const file = args.find((a) => !a.startsWith("--"));
-if (!file) {
-  console.error("usage: node diagnose-build-log.mjs <log-file | -> [--json]");
+const fail = (m) => {
+  if (asJson) console.log(JSON.stringify({ error: m }));
+  else console.error(`diagnose-build-log: ${m}`);
   process.exit(2);
-}
+};
+if (!file) fail("usage: node diagnose-build-log.mjs <log-file | -> [--json]");
 let log;
 try {
   log = fs.readFileSync(file === "-" ? 0 : file, "utf8");
 } catch (e) {
-  console.error(`diagnose-build-log: can't read ${file}: ${e.message}`);
-  process.exit(2);
+  fail(`can't read ${file}: ${e.message}`);
 }
 
-// Each pattern: id, regex, title, where, cause, fixes. Ordered roughly by how specific the match is.
+// Each pattern: id, regex, title, where, cause, fixes; rebuild: true when the fix changes the binary. Ordered roughly by how specific the match is.
 const PATTERNS = [
   // ---------- install / prepare ----------
   { id: "lockfile-out-of-date", re: /frozen[- ]lockfile|lockfile (is )?(out of date|needs to be updated)|ERR_PNPM_OUTDATED_LOCKFILE|`?npm ci`? can only install packages when your package\.json and package-lock\.json/i,
@@ -47,7 +48,7 @@ const PATTERNS = [
     fixes: ["`git check-ignore -v <path>` to see if it's ignored.", "For secrets/files: create an EAS file environment variable and read its path from process.env in app.config.js.", "Fix import casing to match the file name exactly."] },
 
   // ---------- JS bundle ----------
-  { id: "js-bundle", re: /bundleReleaseJsAndAssets FAILED|Metro encountered an error|SyntaxError: .*\.(t|j)sx?|createBundleReleaseJsAndAssets FAILED/i,
+  { id: "js-bundle", re: /bundleReleaseJsAndAssets FAILED|Metro encountered an error|SyntaxError: .*\.(t|j)sx?\b|createBundleReleaseJsAndAssets FAILED/i,
     title: "JavaScript bundling failed", where: "Run gradlew / Run fastlane (bundle step)",
     cause: "Metro couldn't build the production JS bundle (bad import, syntax error, Babel/Metro config, missing env-dependent file).",
     fixes: ["Reproduce in seconds locally: `npx expo export --platform android` (or ios).", "Scroll up in the log to the first Metro error; the Gradle/Xcode error below it is just the echo."] },
@@ -111,7 +112,7 @@ const PATTERNS = [
     fixes: ["Upgrade the library; check it supports the New Architecture and your RN version.", "Leave android.image unset so the NDK matches the SDK."] },
 
   // ---------- infra ----------
-  { id: "timeout", re: /exceeded the maximum build time|build timed out|Build timed out/i,
+  { id: "timeout", re: /exceeded the maximum build time|build timed out/i,
     title: "Build timed out", where: "Any",
     cause: "Build exceeded the plan's time limit.",
     fixes: ['Use `"resourceClass": "large"`.', "Enable caching (`cache.paths`) for heavy steps; check for a hanging postinstall script."] },
@@ -121,23 +122,23 @@ const PATTERNS = [
     fixes: ["Open that phase in the build page and look for the first error line.", "Compare with the last successful build (Compare button on the build page)."] },
 
   // ---------- submit: iOS ----------
-  { id: "ios-build-number-used", re: /bundle version must be higher than the previously uploaded version|CFBundleVersion.*(already|higher)|ITMS-90189|ITMS-4238/i,
+  { id: "ios-build-number-used", rebuild: true, re: /bundle version must be higher than the previously uploaded version|CFBundleVersion.*(already|higher)|ITMS-90189|ITMS-4238/i,
     title: "iOS build number already used", where: "EAS Submit (iOS)",
     cause: "App Store Connect already has a build with this buildNumber for this version.",
     fixes: ['Use remote versioning with autoIncrement: `"cli": { "appVersionSource": "remote" }` + `"autoIncrement": true`, then rebuild.', "Or bump ios.buildNumber and rebuild. A build can't be re-uploaded."] },
-  { id: "ios-version-closed", re: /train version .* is closed|ITMS-90062|This bundle is invalid\. The value for key CFBundleShortVersionString/i,
+  { id: "ios-version-closed", rebuild: true, re: /train version .* is closed|ITMS-90062|This bundle is invalid\. The value for key CFBundleShortVersionString/i,
     title: "Version already released", where: "EAS Submit (iOS)",
     cause: "The user-facing version (CFBundleShortVersionString) was already approved/released; new builds need a higher version.",
     fixes: ["Bump `version` in app config and rebuild."] },
-  { id: "ios-icon-alpha", re: /ITMS-90717|Invalid App Store Icon/i,
+  { id: "ios-icon-alpha", rebuild: true, re: /ITMS-90717|Invalid App Store Icon/i,
     title: "App icon has transparency", where: "EAS Submit (iOS) / App Store Connect processing",
     cause: "The 1024×1024 icon has an alpha channel.",
     fixes: ["Export the icon without transparency and rebuild."] },
-  { id: "ios-privacy-manifest", re: /ITMS-91053|Missing API declaration/i,
+  { id: "ios-privacy-manifest", rebuild: true, re: /ITMS-91053|Missing API declaration/i,
     title: "Privacy manifest reason missing", where: "App Store Connect processing (email)",
     cause: "The binary calls a required-reason API that isn't declared.",
     fixes: ["Add the API category + reason to expo.ios.privacyManifests.NSPrivacyAccessedAPITypes and rebuild (see app-store-review-guard)."] },
-  { id: "ios-sdk-too-old", re: /ITMS-90725|built with an SDK|SDK version issue|must be built with (Xcode|the iOS) \d+/i,
+  { id: "ios-sdk-too-old", rebuild: true, re: /ITMS-90725|built with an SDK|SDK version issue|must be built with (Xcode|the iOS) \d+/i,
     title: "Built with an SDK Apple no longer accepts", where: "EAS Submit (iOS)",
     cause: "Since 28 Apr 2026 uploads must use Xcode 26+ / iOS 26 SDK.",
     fixes: ["Remove a pinned ios.image (EAS picks the auto image for your SDK), or upgrade the Expo SDK (54+ builds with Xcode 26+)."] },
@@ -153,7 +154,7 @@ const PATTERNS = [
     fixes: ['Set `"releaseStatus": "draft"` in the Android submit profile, then complete the release in Play Console. Switch back to "completed" after the first release goes live.',
       'First release: use `"track": "internal"`. New personal accounts (created after 13 Nov 2023) can\'t publish to production until a 12-tester / 14-day closed test is done.',
       "Finish store listing, content rating, target audience, Data safety and App access in Play Console. See references/submit.md."] },
-  { id: "play-version-code", re: /Version code \d+ has already been used|APK specifies a version code that has already been used/i,
+  { id: "play-version-code", rebuild: true, re: /Version code \d+ has already been used|APK specifies a version code that has already been used/i,
     title: "Android versionCode already used", where: "EAS Submit (Android)",
     cause: "Play Console already has a build with this versionCode.",
     fixes: ["Use remote versioning with autoIncrement, or bump android.versionCode and rebuild."] },
@@ -165,21 +166,23 @@ const PATTERNS = [
     title: "App not found in Play Console", where: "EAS Submit (Android)",
     cause: "The package name doesn't match an app in this Play Console account, or the app hasn't been created yet.",
     fixes: ["Create the app in Play Console with exactly the same android.package.", "Check you're using the right developer account's service account key."] },
-  { id: "play-target-sdk", re: /target (API|SDK) level|targetSdkVersion.*(at least|must be)|Your app currently targets API level \d+/i,
+  { id: "play-target-sdk", rebuild: true, re: /target (API|SDK) level|targetSdkVersion.*(at least|must be)|Your app currently targets API level \d+/i,
     title: "Target API level too low", where: "Play Console / EAS Submit (Android)",
     cause: "Since 31 Aug 2026 new apps and updates must target API 36+.",
     fixes: ["Remove a low targetSdkVersion override in expo-build-properties; upgrade the Expo SDK if its default is below 36."] },
-  { id: "play-apk", re: /APKs are not (allowed|accepted)|must be uploaded as an Android App Bundle/i,
+  { id: "play-apk", rebuild: true, re: /APKs are not (allowed|accepted)|must be uploaded as an Android App Bundle/i,
     title: "Uploaded an APK", where: "EAS Submit (Android)",
     cause: "Google Play requires app bundles for new apps.",
     fixes: ["Remove android.buildType: apk from the production profile and rebuild (.aab is the default)."] },
 ];
 
-// What the next attempt needs, derived from where the failure happens.
-const nextStep = (where) =>
-  /Submit|Play Console|App Store Connect/.test(where)
-    ? "Resubmit the same build after fixing (no rebuild) — unless the fix changes the binary (version, icon, SDK, target API, privacy manifest)."
-    : "Rebuild after fixing.";
+// What the next attempt needs, derived from where the failure happens and whether the fix changes the binary.
+const nextStep = (m) =>
+  m.rebuild
+    ? "Rebuild after fixing (the fix changes the binary), then submit the new build."
+    : /Submit|Play Console|App Store Connect/.test(m.where)
+      ? "Resubmit the same build after fixing (no rebuild)."
+      : "Rebuild after fixing.";
 
 // ---------- match ----------
 const lines = log.split(/\r?\n/);
@@ -197,7 +200,7 @@ for (let i = 0; i < lines.length && firstErrors.length < 8; i++) {
 }
 
 if (asJson) {
-  console.log(JSON.stringify({ matches: matches.map(({ re, ...m }) => ({ ...m, next: nextStep(m.where) })), firstErrors }, null, 2));
+  console.log(JSON.stringify({ matches: matches.map(({ re, ...m }) => ({ ...m, next: nextStep(m) })), firstErrors }, null, 2));
 } else {
   if (!matches.length) {
     console.log("No known pattern matched.\n");
@@ -207,7 +210,7 @@ if (asJson) {
       console.log(`● ${m.title}  [${m.where}]  (log line ${m.line})`);
       console.log(`  Why: ${m.cause}`);
       for (const f of m.fixes) console.log(`  → ${f}`);
-      console.log(`  Next: ${nextStep(m.where)}`);
+      console.log(`  Next: ${nextStep(m)}`);
       console.log(`  Log:\n${m.excerpt.split("\n").map((l) => "    | " + l.slice(0, 200)).join("\n")}\n`);
     }
   }
