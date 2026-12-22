@@ -19,7 +19,7 @@
       ]
     ],
     "ios": {
-      "bundleIdentifier": "dev.example.splittip",
+      "bundleIdentifier": "app.splittip",
       "supportsTablet": false,
       "config": { "usesNonExemptEncryption": false },
       "privacyManifests": {
@@ -30,6 +30,6 @@
         ]
       }
     },
-    "android": { "package": "dev.example.splittip", "permissions": ["CAMERA"] }
+    "android": { "package": "app.splittip", "permissions": ["CAMERA"] }
   }
 }
