@@ -145,30 +145,38 @@ claude plugin eval . --allow-tools Bash,Write,Edit --scaffold
 claude plugin eval . --allow-tools Bash,Write,Edit --scaffold --tag app-store-review-guard --runs 1
 ```
 
-### Measured results (23 Nov 2026)
+### Measured results (22 Dec 2026)
 
-From the [`eval` workflow](.github/workflows/eval.yml) (manual trigger, macOS runner): Claude Sonnet 5.5
-as the agent, default haiku judge, one run per cell, kit 0.1.5. The agent had a working shell and ran
-`preflight.mjs` / `release-check.mjs` in the three cases that ship a project; the other cases are a
-pasted log or a question, so no script applied. The workflow fails if the agent's shell was blocked.
+From the [`eval` workflow](.github/workflows/eval.yml) (manual trigger, macOS runner): Claude Sonnet 5.6
+as the agent, default haiku judge, one run per cell, kit 0.1.9, all nine cases in one run ($2.78). With
+the kit, the agent ran the skill's script in every case (`preflight.mjs`, `release-check.mjs`,
+`check-links.mjs`, `ota-or-build.mjs`, `diagnose-build-log.mjs` + `check-eas-config.mjs`). The workflow
+fails if the agent's shell was blocked or any run errored.
 
 | Case | Without kit | With kit |
 |---|---|---|
-| audit-clean-expo-project | 0.33 | 0.67 (verdict "Ready") |
-| audit-flags-risky-expo-project | 0.83 | 1.00 |
-| ota-hotfix-vs-native-change | 0.67 | 1.00 |
+| audit-clean-expo-project | 0.33 | 0.33 |
+| audit-flags-risky-expo-project | 0.50 | 0.67 |
+| ota-hotfix-vs-native-change | 1.00 | 1.00 |
 | release-preflight-finds-config-traps | 1.00 | 1.00 |
 | build-submit-diagnoses-play-draft | 1.00 | 1.00 |
-| review-notes-ev-charging-app | 1.00 | 1.00 |
+| review-notes-ev-charging-app | 0.75 | 0.75 |
 | triage-login-services-rejection | 1.00 | 1.00 |
-| deep-links-open-the-browser (20 Dec 2026, kit 0.1.6) | 1.00 | 1.00 |
-| deep-links-hosted-files (20 Dec 2026, kit 0.1.8, mean of 3 runs) | 1.00 | 1.00 |
+| deep-links-open-the-browser | 0.67 | 1.00 |
+| deep-links-hosted-files | 1.00 | 1.00 |
 
-Single runs vary (a local run with Opus 5.5 the same day scored release-preflight 0.75 without the kit
-and triage 0.67 on both arms), so read the numbers as a direction, not a benchmark. The deep-links case
-scores the same on both arms: its two config mistakes are visible in app.json without the skill. The hosted-files case hides five
-mistakes in the AASA, assetlinks.json and vercel.json; Sonnet 5.5 finds all of them without the kit too.
-(An earlier 0.80 vs 0.93 came from a grader that failed answers asking the user to confirm the Team ID.)
+Single runs vary, so read the numbers as a direction, not a benchmark. With the kit, the two audit cases scored
+higher in the 0.1.5 run (risky 1.00, clean 0.67). `preflight.mjs` prints the same findings for both
+projects in 0.1.8 and 0.1.9, so the points were lost in the agent's report:
+
+- **audit-flags-risky-expo-project:** the report flags the missing account deletion and Google Sign-In
+  without Sign in with Apple, but doesn't cite 5.1.1(v) and 4.8, which those graders require.
+- **audit-clean-expo-project:** the script found 0 errors and 0 warnings, but the agent called the
+  fixture's empty `package-lock.json` a build blocker, so the verdict wasn't "Ready".
+- **review-notes-ev-charging-app:** both arms miss where to find route sharing and the dark mode toggle.
+
+The hosted-files case hides five mistakes in the AASA, assetlinks.json and vercel.json; Sonnet finds them
+without the kit too.
 
 ## License
 
