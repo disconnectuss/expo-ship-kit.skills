@@ -155,7 +155,7 @@ fails if the agent's shell was blocked or any run errored.
 
 | Case | Without kit | With kit |
 |---|---|---|
-| audit-clean-expo-project (kit 0.1.10, 3 runs) | 0.33 | 0.33 |
+| audit-clean-expo-project (kit 0.1.10, reworked fixture, 3 runs) | 0.67 | 0.78 |
 | audit-flags-risky-expo-project (kit 0.1.10, 3 runs) | 0.67 | 1.00 |
 | ota-hotfix-vs-native-change | 1.00 | 1.00 |
 | release-preflight-finds-config-traps | 1.00 | 1.00 |
@@ -165,15 +165,17 @@ fails if the agent's shell was blocked or any run errored.
 | deep-links-open-the-browser | 0.67 | 1.00 |
 | deep-links-hosted-files | 1.00 | 1.00 |
 
-Single runs vary, so read the numbers as a direction, not a benchmark. The two audit rows are from a
-second run the same day with kit 0.1.10 (3 runs per arm, every run scoring the same):
+Single runs vary, so read the numbers as a direction, not a benchmark. The two audit rows are from
+later runs the same day with kit 0.1.10 (3 runs per arm):
 
 - **audit-flags-risky-expo-project:** in 0.1.9 the report flagged the missing account deletion and
   Google Sign-In without Sign in with Apple but didn't cite 5.1.1(v) and 4.8, which those graders
   require (0.67). 0.1.10 tells the agent to put the guideline on every finding.
-- **audit-clean-expo-project:** `preflight.mjs` finds 0 errors and 0 warnings, but the agent still finds
-  things in the fixture to block on: a lockfile with no transitive dependencies, a plain green
-  placeholder icon, and no safe-area handling. The fixture needs a rework before this row means much.
+- **audit-clean-expo-project:** the old fixture wasn't really clean (a lockfile with no transitive
+  dependencies, a plain green placeholder icon, no safe-area handling), and the agent rightly blocked it
+  (0.33 on both arms). After the rework the verdict is "Ready" in 3 of 3 runs with the kit and 2 of 3
+  without. The remaining misses are the judge reading "a broken privacy link is a likely rejection",
+  written under the manual checks, as a listed rejection.
 - **review-notes-ev-charging-app:** both arms miss where to find route sharing and the dark mode toggle.
 
 The hosted-files case hides five mistakes in the AASA, assetlinks.json and vercel.json; Sonnet finds them
