@@ -100,6 +100,7 @@ Use this structure so the user can act on it line by line:
 
 ## Blockers (will be rejected or the upload will fail)
 - [Guideline / policy] What's wrong → exact fix (file + key, or screen + behaviour)
+- e.g. [5.1.1(v) / Play account deletion] Accounts but no in-app deletion → add Settings → Delete account
 
 ## Likely rejections (reviewer-dependent)
 - ...
@@ -116,6 +117,10 @@ Use this structure so the user can act on it line by line:
 ```
 
 How to sort items:
+
+- Start every Blocker and Likely rejection with its guideline or policy in brackets (`[4.8]`,
+  `[5.1.2(i) ATT]`, `[Play target API]`); the script's `rule` field gives it. Rejection emails quote
+  these numbers, so the user can match them, and a finding without one is hard to look up.
 
 - **Blockers** and **Likely rejections** only hold problems you can see in the project files or the
   user's description. Anything that depends on a fact you don't have ("if your privacy label says no
